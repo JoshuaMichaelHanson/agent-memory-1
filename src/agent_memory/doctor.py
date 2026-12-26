@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import sqlite3
 import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .database import inspect_database
-from .service import MemoryService
+from .database import connect_read_only, inspect_database
+from .models import content_sha256
+from .service import MemoryService, safe_mirrored_markdown_target
 
 SNAPSHOT_PATH = Path("docs") / "agent-memory.snapshot.json"
 MARKDOWN_EXPORT_PATH = Path("docs") / "MEMORY.generated.md"
@@ -74,6 +77,8 @@ def run_doctor(*, database_path: Path, project_root: Path, project: str) -> Doct
         check_parent_writable(database_path),
     ]
     checks.extend(check_database(database_path, project))
+    if any(check.name == "database_readable" and check.status == "pass" for check in checks):
+        checks.append(check_mirror_freshness(database_path, project_root, project))
     checks.extend(check_gitignore(project_root, database_path))
     checks.extend(check_tracked_exports(project_root))
     checks.append(check_snapshot_restore(project_root))
@@ -160,6 +165,40 @@ def check_database(database_path: Path, project: str) -> list[DoctorCheck]:
         )
     )
     return checks
+
+
+def check_mirror_freshness(database_path: Path, root: Path, project: str) -> DoctorCheck:
+    name = "mirror_freshness"
+    try:
+        with closing(connect_read_only(database_path)) as db:
+            rows = db.execute(
+                """SELECT path, content_sha256 FROM mirrored_files WHERE id IN (
+                       SELECT MAX(id) FROM mirrored_files WHERE project = ? GROUP BY path
+                   ) ORDER BY path""",
+                (project,),
+            ).fetchall()
+    except sqlite3.Error as exc:
+        return warn_check(name, "Could not inspect stored mirrors.", error=str(exc))
+
+    issues: dict[str, list[str]] = {"stale": [], "missing": [], "unreadable": [], "skipped_unsafe": []}
+    for path, digest in rows:
+        target = safe_mirrored_markdown_target(root, path)
+        if target is None:
+            issues["skipped_unsafe"].append(path)
+            continue
+        try:
+            if not target.exists():
+                issues["missing"].append(path)
+            elif not target.is_file():
+                issues["unreadable"].append(path)
+            elif content_sha256(target.read_text(encoding="utf-8")) != digest:
+                issues["stale"].append(path)
+        except (OSError, UnicodeError):
+            issues["unreadable"].append(path)
+    problems = [f"{kind}: {', '.join(paths)}" for kind, paths in issues.items() if paths]
+    if problems:
+        return warn_check(name, "Review mirrored Markdown. " + ". ".join(problems), total=len(rows), **issues)
+    return pass_check(name, f"{len(rows)} Markdown mirrors match the working tree.", total=len(rows), **issues)
 
 
 def check_gitignore(project_root: Path, database_path: Path) -> list[DoctorCheck]:

@@ -130,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     recent_parser.add_argument("--limit", type=int, default=10, help="Maximum records to return, from 1 to 100.")
     recent_parser.set_defaults(handler=handle_recent)
 
-    search_parser = subparsers.add_parser("search", help="Search memories by content and tags.", formatter_class=JsonHelpFormatter)
+    search_parser = subparsers.add_parser("search", help="Search memory keys, content and tags.", formatter_class=JsonHelpFormatter)
     add_common_options(search_parser)
     search_parser.add_argument("query", help="Search query text.")
     search_parser.add_argument("--project", required=True, help="Project to search.")
@@ -140,6 +140,7 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--min-importance", type=int, default=None, help="Minimum importance from 1 to 5.")
     search_parser.add_argument("--limit", type=int, default=10, help="Maximum records to return, from 1 to 100.")
     search_parser.add_argument("--no-touch", action="store_true", help="Do not update access metadata.")
+    search_parser.add_argument("--include-mirrors", action="store_true", help="Include matching mirrored Markdown excerpts after memories.")
     search_parser.set_defaults(handler=handle_search)
 
     copy_parser = subparsers.add_parser("copy", help="Copy one memory into another project explicitly.", formatter_class=JsonHelpFormatter)
@@ -197,6 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
     import_json_parser.add_argument("--dry-run", action="store_true", help="Validate and classify the import without mutating the database.")
     import_json_parser.add_argument("--no-restore-files", action="store_true", help="Import database rows without recreating mirrored Markdown files.")
     import_json_parser.add_argument("--overwrite-files", action="store_true", help="Overwrite differing mirrored Markdown files without prompting.")
+    import_json_parser.add_argument("--overwrite-newer", action="store_true", help="Allow conflicting snapshot rows to replace newer local database records.")
     import_json_parser.set_defaults(handler=handle_import_json)
     return parser
 
@@ -353,6 +355,7 @@ def handle_search(args: argparse.Namespace) -> int:
     results = MemoryService(config.database_path).search(
         project=args.project,
         query=args.query,
+        include_mirrors=args.include_mirrors,
         scope=args.scope,
         kind=args.kind,
         tag=args.tag,
@@ -526,6 +529,7 @@ def handle_import_json(args: argparse.Namespace) -> int:
         restore_files_root=None if args.no_restore_files else config.project_root,
         confirm_file_overwrite=confirm_mirrored_file_overwrite,
         overwrite_files=args.overwrite_files,
+        overwrite_newer=args.overwrite_newer,
     )
     payload = with_context(result, "import-json", config)
     file_restore = result["file_restore"]
@@ -551,6 +555,11 @@ def handle_import_json(args: argparse.Namespace) -> int:
                 f"Mirrored Markdown: {file_restore['created']} created, {file_restore['overwritten']} overwritten, "
                 f"{file_restore['unchanged']} unchanged, {file_restore['skipped_conflict']} conflicts skipped."
             )
+        for conflict in result["conflicts"]:
+            label = conflict.get("path") or f"{conflict['scope']}/{conflict['kind']}/{conflict['memory_key']}"
+            action = "Overwrite" if args.overwrite_newer else "Skip"
+            print(f"{action} database conflict for {conflict['project']}/{label} "
+                  f"(local {conflict['local_updated_at']}, incoming {conflict['incoming_updated_at']})", file=sys.stderr)
         for path in file_restore["conflicts"]:
             print(f"Skipped differing mirrored file: {path}", file=sys.stderr)
         for path in file_restore["unsafe_paths"]:
@@ -615,6 +624,11 @@ def print_memory(memory: Memory) -> None:
 
 
 def print_search_result(result: dict[str, Any]) -> None:
+    if "mirrored_file" in result:
+        mirror = result["mirrored_file"]
+        print(f"[mirrored Markdown] {mirror['path']}")
+        print(mirror["snippet"])
+        return
     memory_payload = result["memory"]
     memory = Memory(**memory_payload)
     print_memory_summary(memory)

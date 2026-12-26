@@ -5,13 +5,13 @@
 ## Usage
 
 ```powershell
-python -m agent_memory doctor --project agent-memory-1 --json
+agent-memory doctor --project agent-memory-1 --json
 ```
 
 With a custom database path:
 
 ```powershell
-python -m agent_memory doctor `
+agent-memory doctor `
   --db .\.agent-memory\memory.db `
   --project agent-memory-1 `
   --json
@@ -46,9 +46,16 @@ The doctor checks:
 - WAL journal mode
 - FTS or LIKE search backend
 - read-only database inspection
+- Markdown mirror freshness for the selected project
 - `.gitignore` policy for live SQLite files
 - tracked JSON snapshot presence
 - tracked Markdown export presence
 - JSON snapshot restore into an ignored temporary database under `tmp/`
 
 Warnings indicate setup choices or missing optional artifacts that may still be workable. Failures indicate the local setup is not ready for normal memory use.
+
+## Mirror freshness
+
+The `mirror_freshness` check compares stored hashes with UTF-8 Markdown under the project root, normalizing line endings. The check reports `stale`, `missing`, `unreadable` and `skipped_unsafe` paths as warnings. It skips absolute paths, non-Markdown files and unsafe targets. It never updates mirrors or restores files.
+
+Review changes before refreshing a mirror with `agent-memory mirror-file README.md --project agent-memory-1`. Export again after refreshing the stored content.

@@ -317,38 +317,37 @@ Attempt to create an FTS5 external-content table:
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     content,
     tags,
+    memory_key,
     content='memories',
     content_rowid='id'
 );
-```
 
-Add synchronization triggers:
-
-```sql
 CREATE TRIGGER IF NOT EXISTS memories_after_insert
 AFTER INSERT ON memories
 BEGIN
-    INSERT INTO memories_fts(rowid, content, tags)
-    VALUES (new.id, new.content, new.tags);
+    INSERT INTO memories_fts(rowid, content, tags, memory_key)
+    VALUES (new.id, new.content, new.tags, new.memory_key);
 END;
 
 CREATE TRIGGER IF NOT EXISTS memories_after_delete
 AFTER DELETE ON memories
 BEGIN
-    INSERT INTO memories_fts(memories_fts, rowid, content, tags)
-    VALUES ('delete', old.id, old.content, old.tags);
+    INSERT INTO memories_fts(memories_fts, rowid, content, tags, memory_key)
+    VALUES ('delete', old.id, old.content, old.tags, old.memory_key);
 END;
 
 CREATE TRIGGER IF NOT EXISTS memories_after_update
-AFTER UPDATE ON memories
+AFTER UPDATE OF content, tags, memory_key ON memories
 BEGIN
-    INSERT INTO memories_fts(memories_fts, rowid, content, tags)
-    VALUES ('delete', old.id, old.content, old.tags);
+    INSERT INTO memories_fts(memories_fts, rowid, content, tags, memory_key)
+    VALUES ('delete', old.id, old.content, old.tags, old.memory_key);
 
-    INSERT INTO memories_fts(rowid, content, tags)
-    VALUES (new.id, new.content, new.tags);
+    INSERT INTO memories_fts(rowid, content, tags, memory_key)
+    VALUES (new.id, new.content, new.tags, new.memory_key);
 END;
 ```
+
+On initialization, back up a database with the previous two-column index. Replace the derived index and triggers in one transaction and rebuild from existing memories. Keep schema version 2. Reads before upgrade use LIKE.
 
 Some Python SQLite builds may not include FTS5.
 
@@ -793,6 +792,7 @@ Options:
 --tag TAG
 --min-importance 1..5
 --limit N
+--include-mirrors
 --no-touch
 --json
 ```
@@ -825,6 +825,10 @@ Prefer constructor projections for DTO query results.
 Separate records with a clear delimiter.
 
 JSON output must contain full structured records and optional relevance scores.
+
+Version 0.3.0 searches memory keys, content and tags. An exact key takes precedence over importance within the requested filters. Plain questions may omit filler words. Preserve explicit FTS expressions.
+
+With `--include-mirrors`, use any remaining result slots for matching stored Markdown paths and snippets from the same project. Apply all terms using LIKE. Memory-specific filters exclude mirror results. Never touch mirror access metadata.
 
 When FTS5 is active:
 
@@ -933,6 +937,9 @@ Behavior:
 This command is for the current exact document content, not semantic memory extraction. Git can retain revision history. Schema version 2 migrates version 1 mirrors by keeping the highest-ID row per path after backing up the old database. Legacy JSON snapshots with multiple revisions per path import the highest-ID revision. The older format cannot identify an A → B → A return to A, because version 1 did not record the last mirrored state.
 
 ## `import-json` mirrored Markdown restore
+
+Version 0.3.0 protects differing keyed memories and mirror rows unless incoming data is strictly newer or the user supplies `--overwrite-newer`. Report conflicts in preview and real imports, including equal or indeterminate timestamps. Exclude skipped mirrors from file restoration. Keep file overwrite consent independent. The `doctor` command must warn about stale, missing, unreadable or unsafe Markdown mirrors without altering those files.
+
 
 The CLI imports snapshot rows into SQLite and restores mirrored `.md` files relative to the detected project root. Create missing files without prompting. Leave existing files untouched when their normalized UTF-8 content matches the snapshot. For differing files, ask the user before overwriting in an interactive terminal. In a noninteractive run, leave differing files in place and report conflicts; `--overwrite-files` explicitly permits replacement. `--no-restore-files` performs database-only import. `--dry-run` does not write files or prompt.
 

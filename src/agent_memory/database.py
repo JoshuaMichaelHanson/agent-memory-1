@@ -15,6 +15,7 @@ FTS_SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     content,
     tags,
+    memory_key,
     content='memories',
     content_rowid='id'
 );
@@ -22,25 +23,25 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
 CREATE TRIGGER IF NOT EXISTS memories_after_insert
 AFTER INSERT ON memories
 BEGIN
-    INSERT INTO memories_fts(rowid, content, tags)
-    VALUES (new.id, new.content, new.tags);
+    INSERT INTO memories_fts(rowid, content, tags, memory_key)
+    VALUES (new.id, new.content, new.tags, new.memory_key);
 END;
 
 CREATE TRIGGER IF NOT EXISTS memories_after_delete
 AFTER DELETE ON memories
 BEGIN
-    INSERT INTO memories_fts(memories_fts, rowid, content, tags)
-    VALUES ('delete', old.id, old.content, old.tags);
+    INSERT INTO memories_fts(memories_fts, rowid, content, tags, memory_key)
+    VALUES ('delete', old.id, old.content, old.tags, old.memory_key);
 END;
 
 CREATE TRIGGER IF NOT EXISTS memories_after_update
-AFTER UPDATE ON memories
+AFTER UPDATE OF content, tags, memory_key ON memories
 BEGIN
-    INSERT INTO memories_fts(memories_fts, rowid, content, tags)
-    VALUES ('delete', old.id, old.content, old.tags);
+    INSERT INTO memories_fts(memories_fts, rowid, content, tags, memory_key)
+    VALUES ('delete', old.id, old.content, old.tags, old.memory_key);
 
-    INSERT INTO memories_fts(rowid, content, tags)
-    VALUES (new.id, new.content, new.tags);
+    INSERT INTO memories_fts(rowid, content, tags, memory_key)
+    VALUES (new.id, new.content, new.tags, new.memory_key);
 END;
 """
 
@@ -109,8 +110,24 @@ def initialize_database(database_path: Path) -> InitializeResult:
         with connection:
             connection.executescript(schema_text)
             fts5_available = detect_fts5(connection)
-            if fts5_available:
-                connection.executescript(FTS_SCHEMA)
+            if fts5_available and not has_memories_fts(connection):
+                # Only the derived index changes. Keep the v2 tables and snapshot format.
+                if table_exists(connection, "memories_fts"):
+                    back_up_database(connection, database_path, "fts-v2")
+                connection.executescript(
+                    """
+                    BEGIN IMMEDIATE;
+                    DROP TRIGGER IF EXISTS memories_after_insert;
+                    DROP TRIGGER IF EXISTS memories_after_delete;
+                    DROP TRIGGER IF EXISTS memories_after_update;
+                    DROP TABLE IF EXISTS memories_fts;
+                    """
+                    + FTS_SCHEMA
+                    + """
+                    INSERT INTO memories_fts(memories_fts) VALUES ('rebuild');
+                    COMMIT;
+                    """
+                )
         schema_version = get_schema_version(connection)
         journal_mode = get_journal_mode(connection)
         search_backend = "fts5" if has_memories_fts(connection) else "like"
@@ -297,7 +314,9 @@ def get_journal_mode(connection: sqlite3.Connection) -> str:
 
 
 def has_memories_fts(connection: sqlite3.Connection) -> bool:
-    return table_exists(connection, "memories_fts")
+    # Older indexes cover only content and tags. Reads must still find keys
+    # before the next init/write, without modifying the database.
+    return any(row[1] == "memory_key" for row in connection.execute("PRAGMA table_info(memories_fts)"))
 
 
 def table_exists(connection: sqlite3.Connection, table_name: str) -> bool:

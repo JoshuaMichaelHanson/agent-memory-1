@@ -12,7 +12,7 @@ SQLite is canonical. Markdown files are only bootstrap context, compatibility sn
 
 ## Current Status
 
-The core version 1 CLI commands are implemented:
+Version 0.3.0 supports these commands.
 
 - `init`
 - `status`
@@ -75,7 +75,7 @@ pipx install git+https://github.com/JoshuaMichaelHanson/agent-memory-1.git@main
 For private repositories or SSH access:
 
 ```powershell
-pipx install git+ssh://github.com/JoshuaMichaelHanson/agent-memory-1.git@main
+pipx install git+ssh://git@github.com/JoshuaMichaelHanson/agent-memory-1.git@main
 ```
 
 Refresh after repository changes:
@@ -98,11 +98,15 @@ pipx install agent-memory
 
 ## Quick Start
 
+Use `agent-memory` after a pipx install. The command runs inside its own environment. Use `python -m agent_memory` only with an interpreter that has the package installed, such as this checkout's activated development environment. Check `agent-memory --version` before using 0.3.0 options.
+
+For an existing database, run `agent-memory init` once from the project root to upgrade the search index. It backs up a legacy index with the database, rebuilds it from existing rows and retains schema v2. Until initialization or the next `put`, `mirror-file` or real import, older indexes use the LIKE fallback.
+
 PowerShell
 ```powershell
-python -m agent_memory init --db .\.agent-memory\memory.db --json
+agent-memory init --db .\.agent-memory\memory.db --json
 
-python -m agent_memory put `
+agent-memory put `
   --db .\.agent-memory\memory.db `
   --project demo `
   --kind decision `
@@ -114,7 +118,7 @@ python -m agent_memory put `
   --agent codex `
   --json
 
-python -m agent_memory search "canonical SQLite" `
+agent-memory search "canonical SQLite" `
   --db .\.agent-memory\memory.db `
   --project demo `
   --limit 5 `
@@ -124,9 +128,9 @@ python -m agent_memory search "canonical SQLite" `
 POSIX shell:
 
 ```sh
-python -m agent_memory init --db ./.agent-memory/memory.db --json
-python -m agent_memory put --db ./.agent-memory/memory.db --project demo --kind decision --key database-choice --content "Use SQLite as the canonical agent memory store." --tag sqlite --tag architecture --importance 5 --agent codex --json
-python -m agent_memory search "canonical SQLite" --db ./.agent-memory/memory.db --project demo --limit 5 --json
+agent-memory init --db ./.agent-memory/memory.db --json
+agent-memory put --db ./.agent-memory/memory.db --project demo --kind decision --key database-choice --content "Use SQLite as the canonical agent memory store." --tag sqlite --tag architecture --importance 5 --agent codex --json
+agent-memory search "canonical SQLite" --db ./.agent-memory/memory.db --project demo --limit 5 --json
 ```
 
 ## Database Path Resolution
@@ -169,7 +173,7 @@ agent-memory status --project demo --json
 
 ### `doctor`
 
-Diagnoses database health, ignored live DB files, tracked exports, and snapshot restore viability. `ok` means the command ran; `healthy` reports setup health.
+Diagnoses database health, ignored live DB files, tracked exports, snapshot restore viability and Markdown mirror freshness. Review stale files before running `mirror-file` again. `ok` means the command ran; `healthy` reports setup health.
 
 ```powershell
 agent-memory doctor --project demo --json
@@ -219,9 +223,12 @@ agent-memory get --project demo --kind decision --key database-choice --no-touch
 
 ### `search`
 
-Searches content and tags. FTS5 is used when available; otherwise a parameterized LIKE fallback is used.
+Searches keys, content and tags within one project. Exact keys rank first, even ahead of more important text matches. Other results sort by importance, weighted FTS5 relevance, update time and ID. Plain English questions such as "How do I run the tests?" drop common filler words. Quoted phrases and explicit FTS5 operators remain available. This is keyword search.
+
+Add `--include-mirrors` to search stored Markdown paths and text. Matching memories come first, followed by `mirrored_file` results with a path and a snippet of up to 320 characters. One limit covers both. Mirror matching requires all query terms and uses LIKE. Filters for kind, scope, tag or importance exclude mirrors. Search reads the stored copy, so check `doctor` for stale content.
 
 ```powershell
+agent-memory search "How do I run the tests?" --project demo --include-mirrors --no-touch --json
 agent-memory search "canonical SQLite" --project demo --kind decision --tag sqlite --limit 5 --json
 ```
 
@@ -283,6 +290,8 @@ Imports a JSON snapshot into the configured SQLite database and recreates missin
 agent-memory import-json .\docs\agent-memory.snapshot.json --dry-run --json
 ```
 
+If a keyed memory or stored mirror differs, import skips the change unless the incoming timestamp is newer. Inspect `conflicts` in the dry run. After review, `--overwrite-newer` permits replacing conflicting **database records**. File overwrites still require separate confirmation or `--overwrite-files`. See [restore rules](docs/MEMORY_SYNC.md#snapshot-rules).
+
 ## JSON Contract
 
 Commands with `--json` write one JSON object to stdout. Diagnostics and human-readable errors go to stderr when JSON mode is not active.
@@ -316,7 +325,7 @@ Errors use stable codes and nonzero exit codes:
 
 ## FTS5 Fallback
 
-Initialization attempts to create an FTS5 external-content table and synchronization triggers. If FTS5 is unavailable, initialization still succeeds and `search` falls back to parameterized LIKE terms across `content` and `tags`.
+Initialization attempts to create an FTS5 external-content table and synchronization triggers. If FTS5 is unavailable, initialization still succeeds and `search` falls back to parameterized LIKE terms across `memory_key`, `content` and `tags`. All terms must match.
 
 `status --json` reports the active search backend as `fts5`, `like`, or `unavailable`.
 
@@ -386,16 +395,16 @@ mcp = ["mcp>=1,<2"]
 Do not commit the live SQLite database. Before checkin, export both a restorable JSON snapshot and a human-readable Markdown file:
 
 ```powershell
-python -m agent_memory export-json --project agent-memory-1 --output .\docs\agent-memory.snapshot.json --verify --json
-python -m agent_memory export-md --project agent-memory-1 --output .\docs\MEMORY.generated.md --json
+agent-memory export-json --project agent-memory-1 --output .\docs\agent-memory.snapshot.json --verify --json
+agent-memory export-md --project agent-memory-1 --output .\docs\MEMORY.generated.md --json
 ```
 
 On another computer, restore the ignored local database with:
 
 ```powershell
-python -m agent_memory import-json .\docs\agent-memory.snapshot.json --db .\.agent-memory\memory.db --dry-run --json
-python -m agent_memory init --db .\.agent-memory\memory.db --json
-python -m agent_memory import-json .\docs\agent-memory.snapshot.json --db .\.agent-memory\memory.db --json
+agent-memory import-json .\docs\agent-memory.snapshot.json --db .\.agent-memory\memory.db --dry-run --json
+agent-memory init --db .\.agent-memory\memory.db --json
+agent-memory import-json .\docs\agent-memory.snapshot.json --db .\.agent-memory\memory.db --json
 ```
 
 See `docs/MEMORY_SYNC.md` for the full workflow. See `docs/DOCTOR.md` for diagnostics. See `docs/AGENT_ONBOARDING.md` for global CLI agent-bootstrap guidance. See `docs/PRODUCTION_USAGE.md` for production-safe memory practices, repository bootstrap examples, and Markdown mirroring guidance. See `docs/CROSS_PROJECT_MEMORY.md` for explicit cross-project and global memory workflows. See `docs/AGENT_MEMORY_SKILL_TEMPLATES.md` for Codex and Claude skill templates.
