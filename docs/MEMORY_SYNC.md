@@ -13,14 +13,14 @@ The live SQLite database in `.agent-memory/memory.db` is local working state and
 Run these commands after meaningful memory changes and before committing:
 
 ```powershell
-python -m agent_memory export-json `
+agent-memory export-json `
   --db .\.agent-memory\memory.db `
   --project agent-memory-1 `
   --output .\docs\agent-memory.snapshot.json `
   --verify `
   --json
 
-python -m agent_memory export-md `
+agent-memory export-md `
   --db .\.agent-memory\memory.db `
   --project agent-memory-1 `
   --output .\docs\MEMORY.generated.md `
@@ -34,18 +34,18 @@ Review both tracked exports before committing. The JSON snapshot is useful for r
 After cloning the repository and setting up the Python environment, dry-run the tracked snapshot first, then restore the local database:
 
 ```powershell
-python -m agent_memory import-json .\docs\agent-memory.snapshot.json `
+agent-memory import-json .\docs\agent-memory.snapshot.json `
   --db .\.agent-memory\memory.db `
   --dry-run `
   --json
 
-python -m agent_memory init --db .\.agent-memory\memory.db --json
+agent-memory init --db .\.agent-memory\memory.db --json
 
-python -m agent_memory import-json .\docs\agent-memory.snapshot.json `
+agent-memory import-json .\docs\agent-memory.snapshot.json `
   --db .\.agent-memory\memory.db `
   --json
 
-python -m agent_memory search "canonical memory store" `
+agent-memory search "canonical memory store" `
   --db .\.agent-memory\memory.db `
   --project agent-memory-1 `
   --limit 5 `
@@ -55,14 +55,18 @@ python -m agent_memory search "canonical memory store" `
 POSIX shell:
 
 ```sh
-python -m agent_memory import-json ./docs/agent-memory.snapshot.json --db ./.agent-memory/memory.db --dry-run --json
-python -m agent_memory init --db ./.agent-memory/memory.db --json
-python -m agent_memory import-json ./docs/agent-memory.snapshot.json --db ./.agent-memory/memory.db --json
-python -m agent_memory search "canonical memory store" --db ./.agent-memory/memory.db --project agent-memory-1 --limit 5 --json
+agent-memory import-json ./docs/agent-memory.snapshot.json --db ./.agent-memory/memory.db --dry-run --json
+agent-memory init --db ./.agent-memory/memory.db --json
+agent-memory import-json ./docs/agent-memory.snapshot.json --db ./.agent-memory/memory.db --json
+agent-memory search "canonical memory store" --db ./.agent-memory/memory.db --project agent-memory-1 --limit 5 --json
 ```
 
 ## Snapshot Rules
 
+- Run `agent-memory --version` first. Version 0.3.0 checks for conflicts before replacing different keyed memories and mirrored rows. Matching records stay unchanged. New rows still import.
+- Only a strictly newer incoming `updated_at` replaces different data automatically. Legacy records can use `created_at`. Times without offsets are treated as UTC. Missing, unparseable or equal timestamps on differing rows count as conflicts.
+- Dry runs and imports report `conflict_count`, `conflicts` (identity, timestamps and action), `skipped_conflict` for memories and `mirrored_files_skipped_conflict` for mirrors. A successful command may have skips. A skipped mirror never creates or replaces a file.
+- Review the conflicts before using `--overwrite-newer`. This flag applies to all conflicting database rows in the snapshot. It does not authorize overwriting files. Conversely, `--overwrite-files` cannot override database conflicts.
 - The snapshot format is `agent-memory.snapshot.v1`.
 - Snapshots contain semantic `memories` and the current exact `mirrored_files` content per project and path. CLI import restores SQLite rows and creates missing mirrored `.md` files under the project root.
 - Existing Markdown with matching normalized content is left alone. Differing content prompts for overwrite in an interactive terminal; noninteractive imports skip and report conflicts. Use `--overwrite-files` for explicit unattended replacement or `--no-restore-files` for database-only import. `--dry-run` never writes files or prompts.

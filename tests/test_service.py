@@ -572,6 +572,9 @@ class ServicePutTests(unittest.TestCase):
         target_file.write_text("old content", encoding="utf-8")
         target.mirror_file(project="demo", path=target_file, project_root=target_path.parent)
 
+        # The source snapshot must be newer than the target for a normal update.
+        with sqlite3.connect(target_path) as connection:
+            connection.execute("UPDATE mirrored_files SET updated_at = '2000-01-01T00:00:00Z'")
         dry_run = target.import_json_snapshot(input_path=snapshot, dry_run=True)
         result = target.import_json_snapshot(input_path=snapshot)
         with sqlite3.connect(target_path) as connection:

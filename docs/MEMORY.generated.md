@@ -3,9 +3,19 @@
 
 # Agent Memory: agent-memory-1
 
-Generated: 2026-09-14T21:24:44Z
+Generated: 2026-12-26T03:04:11Z
 
 ## Architecture
+
+### snapshot-mirrored-files
+
+- ID: 11
+- Importance: 5
+- Scope: project
+- Updated: 2026-12-26T03:03:59.087Z
+- Tags: mirror-file, snapshot
+
+Snapshots include memories and current mirrored files. Schema v2 keeps one row per project and path. Import collapses legacy mirrored revisions to the highest ID per path. Version 0.3.0 skips conflicting rows unless the incoming timestamp is newer or --overwrite-newer is specified. Skipped rows cannot restore files. --overwrite-files controls separate file consent.
 
 ### agent-onboarding-instructions
 
@@ -27,16 +37,6 @@ Phase 13 is complete. The CLI now exposes agent onboarding through agent-memory 
 
 Phase 12 is complete. import-json supports --dry-run, snapshot validation reports all detected item-level problems before mutation, export-json supports --verify by restoring the written snapshot into a temporary SQLite database, and import validation warns when unkeyed memories are present because repeated real imports create new rows.
 
-### snapshot-mirrored-files
-
-- ID: 11
-- Importance: 5
-- Scope: project
-- Updated: 2026-08-05T04:12:22.005Z
-- Tags: mirror-file, phase-11, snapshot
-
-Phase 11 is complete. JSON snapshots now include both semantic memories and mirrored file revisions. export-json writes mirrored_files, and import-json restores mirrored revisions idempotently by project, path, and content_sha256 while preserving keyed memory idempotence. The project snapshot now includes a mirrored AGENTS.md revision.
-
 ### cli-service-separation
 
 - ID: 3
@@ -46,6 +46,16 @@ Phase 11 is complete. JSON snapshots now include both semantic memories and mirr
 - Tags: cli, mcp, service
 
 The CLI remains a thin adapter over reusable service/database logic so a future MCP server can call MemoryService directly without shelling out or duplicating SQL.
+
+### search-retrieval
+
+- ID: 20
+- Importance: 4
+- Scope: project
+- Updated: 2026-12-26T03:03:59.444Z
+- Tags: fts5, mirror, search
+
+Version 0.3.0 searches keys, content and tags, prioritizes exact keys and simplifies common English questions. Init backs up legacy FTS indexes and rebuilds from stored rows without changing schema v2. Older indexes use LIKE until upgrade. Search --include-mirrors appends stored Markdown excerpts within the limit when there are no memory-specific filters. Doctor reports stale, missing, unreadable and unsafe Markdown mirrors.
 
 ## Command
 
@@ -73,6 +83,16 @@ Do not commit the live .agent-memory SQLite database files. Git ignores memory.d
 
 ## Decision
 
+### sqlite-canonical-store
+
+- ID: 2
+- Importance: 5
+- Scope: project
+- Updated: 2026-12-26T03:03:59.267Z
+- Tags: architecture, relate, sqlite
+
+Keep SQLite as the canonical store for agent-memory. The 0.4.0 roadmap adds SQLite relationships and 0.5.0 plans an optional MCP adapter. For 0.6.0 evaluate Relate only as a rebuildable optional graph with SQLite as the source of truth.
+
 ### mirror-latest-only
 
 - ID: 18
@@ -82,16 +102,6 @@ Do not commit the live .agent-memory SQLite database files. Git ignores memory.d
 - Tags: mirror
 
 Since schema v2, mirror-file stores one current row per project and path and updates it on content changes. Migration backs up v1 then keeps the highest-ID row per path; legacy snapshots collapse to the highest-ID mirror. Since CLI version 0.2.0, import-json also recreates missing mirrored Markdown under the project root, prompts before overwriting differing files in interactive terminals, and skips conflicts in noninteractive runs unless --overwrite-files is supplied. Database-only import is available with --no-restore-files.
-
-### sqlite-canonical-store
-
-- ID: 2
-- Importance: 5
-- Scope: project
-- Updated: 2026-08-04T23:04:18.136Z
-- Tags: architecture, memory, sqlite
-
-SQLite is the canonical memory store for agent-memory. Markdown files are bootstrap context, optional generated exports, or compatibility artifacts.
 
 ## Diagnostic
 
@@ -116,6 +126,18 @@ Phase 10 is complete. The CLI includes agent-memory doctor, which reports ok for
 - Tags: bootstrap, intellij, repo
 
 Git is initialized for this checkout. IntelliJ MCP was used for early local development, and future agents should prefer current repository files plus SQLite memory over stale bootstrap notes.
+
+## Note
+
+### retrieval-baseline-v020
+
+- ID: 19
+- Importance: 3
+- Scope: project
+- Updated: 2026-12-26T02:48:04.124Z
+- Tags: relate, retrieval
+
+At d0eb781, get by compound key found all 18 records. FTS5 search using each literal key with limit 8 returned the intended record for 9 of 18 because the index covers content and tags. A query for mirrored revisions returned only the obsolete Phase 11 entry. In a temporary SQLite copy, following an explicit supersession link from that entry to the schema v2 decision resolved the query to the current rule. The Relate comparison was an evaluation only. No backend change was approved.
 
 ## Security
 
@@ -171,16 +193,6 @@ Phase 15 added explicit cross-project/global memory sharing. The CLI now has age
 
 Phase 14 completed production usage guidance in docs/PRODUCTION_USAGE.md. The guide recommends global CLI plus project-local database, advisory-only memory, reviewed tracked exports, explicit Markdown mirroring, production-safe examples, review-before-checkin workflow, and a temporary Developer Only Testing section for local pipx wheel installs, Windows-to-macOS testing, Python version selection, and FTS5 verification.
 
-### production-readiness-roadmap
-
-- ID: 8
-- Importance: 5
-- Scope: project
-- Updated: 2026-08-05T06:06:27.872Z
-- Tags: production-readiness, roadmap, workflow
-
-Production readiness work after Phase 12 should proceed in this order: Phase 13 agent onboarding instructions, Phase 14 production usage guide, Phase 15 cross-project/global memory sharing, Phase 16 Codex and Claude skill templates, Phase 17 schema migration framework after real usage identifies needed schema changes, and Phase 18 CI/release validation last because GitHub/sharing is not yet the immediate goal. MCP remains optional future-state for personal development.
-
 ### memory-sync-before-checkin
 
 - ID: 7
@@ -190,6 +202,16 @@ Production readiness work after Phase 12 should proceed in this order: Phase 13 
 - Tags: export, git, snapshot
 
 Before checkin after memory changes, run export-json to docs/agent-memory.snapshot.json and export-md to docs/MEMORY.generated.md. The JSON snapshot recreates local SQLite memory on another computer; the Markdown export is for human review.
+
+### production-readiness-roadmap
+
+- ID: 8
+- Importance: 4
+- Scope: project
+- Updated: 2026-12-26T03:03:59.624Z
+- Tags: release, roadmap
+
+Follow docs/BACKLOG.md for the release roadmap. As of 0.3.0 the wheel and source distribution were built and the installed console script was tested on Windows with Python 3.14. CI and cross-platform release validation remain open.
 
 ### bootstrap-docs-before-db
 

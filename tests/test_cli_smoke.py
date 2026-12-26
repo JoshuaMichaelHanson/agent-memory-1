@@ -44,10 +44,30 @@ class CliSmokeTests(unittest.TestCase):
         self.assertIn("agent-memory", result.stdout)
         self.assertIn("status", result.stdout)
 
-    def test_version_is_0_2_0(self) -> None:
+    def test_version_is_0_3_0(self) -> None:
         result = self.run_agent_memory("--version")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("0.2.0", result.stdout)
+        self.assertIn("0.3.0", result.stdout)
+
+    def test_mirror_search_and_snapshot_conflict_flags(self) -> None:
+        db = self.db_path()
+        db.parent.mkdir(parents=True)
+        snapshot = db.parent / "in.json"
+        args = ("import-json", str(snapshot), "--db", str(db), "--no-restore-files", "--json")
+        for year in (2025, 2024):
+            snapshot.write_text(json.dumps({
+                "format": "agent-memory.snapshot.v1", "memories": [],
+                "mirrored_files": [{"project": "p", "path": "Guide.md", "content": f"release {year}",
+                                    "updated_at": f"{year}-01-01"}],
+            }), encoding="utf-8")
+            payload = json.loads(self.run_agent_memory(*args).stdout)
+            self.assertEqual(payload["conflict_count"], int(year == 2024))
+        search = ("search", "release", "--project", "p", "--include-mirrors", "--db", str(db))
+        hits = json.loads(self.run_agent_memory(*search, "--json").stdout)["results"]
+        self.assertEqual(hits[0]["mirrored_file"]["snippet"], "release 2025")
+        forced = json.loads(self.run_agent_memory(*args, "--overwrite-newer").stdout)
+        self.assertEqual(forced["mirrored_files_updated"], 1)
+        self.assertIn("release 2024", self.run_agent_memory(*search).stdout)
 
     def test_interactive_mirror_conflict_prompt(self) -> None:
         class InteractiveInput(io.StringIO):

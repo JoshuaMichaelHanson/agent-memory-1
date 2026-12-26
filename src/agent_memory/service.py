@@ -3,17 +3,18 @@ from __future__ import annotations
 import gc
 import json
 import os
-import re
 import sqlite3
 import uuid
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Callable
 
-from .database import connect_read_only, connect_writable, has_memories_fts, initialize_database
+from .database import connect_read_only, connect_writable, has_memories_fts, initialize_database, table_exists
 from .errors import DatabaseError, FileOperationError, MemoryNotFoundError, ValidationError
 from .markdown import render_memory_export
-from .models import Memory, MemoryInput, PutResult, content_sha256, memory_from_row, normalize_content, normalize_tags, serialize_tags
+from .models import Memory, MemoryInput, PutResult, content_sha256, memory_from_row, normalize_content, serialize_tags
+from .search import search_records
 from .security import validate_no_sensitive_content
 
 MAX_LIMIT = 100
@@ -153,6 +154,7 @@ class MemoryService:
         *,
         project: str,
         query: str,
+        include_mirrors: bool = False,
         limit: int = 10,
         scope: str | None = None,
         kind: str | None = None,
@@ -173,30 +175,13 @@ class MemoryService:
             connection_factory = connect_writable if touch else connect_read_only
             with connection_factory(self.database_path) as connection:
                 with connection:
-                    if has_memories_fts(connection):
-                        results = search_fts(
-                            connection,
-                            project=project,
-                            query=query,
-                            limit=limit,
-                            scope=scope,
-                            kind=kind,
-                            tag=tag,
-                            min_importance=min_importance,
-                        )
-                    else:
-                        results = search_like(
-                            connection,
-                            project=project,
-                            query=query,
-                            limit=limit,
-                            scope=scope,
-                            kind=kind,
-                            tag=tag,
-                            min_importance=min_importance,
-                        )
+                    results = search_records(
+                        connection, project=project, query=query, limit=limit,
+                        scope=scope, kind=kind, tag=tag, min_importance=min_importance,
+                        use_fts=has_memories_fts(connection), include_mirrors=include_mirrors,
+                    )
                     if touch:
-                        touch_search_results(connection, results)
+                        touch_search_results(connection, [hit for hit in results if "memory" in hit])
                     return results
         except ValidationError:
             raise
@@ -539,6 +524,7 @@ class MemoryService:
         restore_files_root: Path | None = None,
         confirm_file_overwrite: Callable[[Path], bool] | None = None,
         overwrite_files: bool = False,
+        overwrite_newer: bool = False,
     ) -> dict[str, Any]:
         validation = validate_json_snapshot(input_path=input_path, allow_sensitive=allow_sensitive)
         if validation["error_count"]:
@@ -547,37 +533,32 @@ class MemoryService:
         snapshot = validation["snapshot"]
         memories_payload = snapshot["memories"]
         mirrored_files_payload = latest_mirrored_files_from_snapshot(snapshot["mirrored_files"])
+        try:
+            if dry_run:
+                db = connect_read_only(self.database_path) if self.database_path.exists() else sqlite3.connect(":memory:")
+            else:
+                initialize_database(self.database_path)
+                db = connect_writable(self.database_path)
+            with closing(db), db:
+                # Hold the write reservation from conflict detection through commit.
+                db.execute("BEGIN" if dry_run else "BEGIN IMMEDIATE")
+                counts, conflicts, accepted_mirrors = import_snapshot_rows(
+                    db, memories_payload, mirrored_files_payload, dry_run=dry_run, overwrite_newer=overwrite_newer,
+                )
+        except ValidationError:
+            raise
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not import JSON snapshot into database: {self.database_path}") from exc
+
+        # Never restore files from skipped database rows or prompt under a write lock.
         file_actions, file_restore = plan_mirrored_file_restore(
-            mirrored_files_payload,
+            accepted_mirrors,
             root=restore_files_root,
             dry_run=dry_run,
             confirm_overwrite=confirm_file_overwrite,
             overwrite_files=overwrite_files,
         )
-        counts = {"inserted": 0, "updated": 0, "unchanged": 0, "unkeyed_inserted": 0}
-        mirrored_file_counts = {"mirrored_files_inserted": 0, "mirrored_files_updated": 0, "mirrored_files_unchanged": 0}
-
-        if dry_run:
-            counts, mirrored_file_counts = classify_snapshot_import(
-                self.database_path,
-                memories_payload=memories_payload,
-                mirrored_files_payload=mirrored_files_payload,
-            )
-        else:
-            try:
-                initialize_database(self.database_path)
-                with connect_writable(self.database_path) as connection:
-                    with connection:
-                        for item in memories_payload:
-                            operation = import_memory_snapshot(connection, item)
-                            counts[operation] += 1
-                        for item in mirrored_files_payload:
-                            operation = import_mirrored_file_snapshot(connection, item)
-                            mirrored_file_counts[operation] += 1
-            except ValidationError:
-                raise
-            except Exception as exc:
-                raise DatabaseError(f"Could not import JSON snapshot into database: {self.database_path}") from exc
+        if not dry_run:
             apply_mirrored_file_restore(file_actions, file_restore)
 
         return {
@@ -591,7 +572,8 @@ class MemoryService:
             "validation": snapshot_validation_public_payload(validation),
             "file_restore": file_restore,
             **counts,
-            **mirrored_file_counts,
+            "conflicts": conflicts,
+            "conflict_count": len(conflicts),
         }
 
 def validate_json_snapshot(*, input_path: Path, allow_sensitive: bool = False) -> dict[str, Any]:
@@ -695,85 +677,84 @@ def format_snapshot_validation_errors(errors: list[str]) -> str:
     return f"Snapshot validation failed with {len(errors)} error(s): " + " | ".join(errors)
 
 
-def classify_snapshot_import(
-    database_path: Path,
-    *,
-    memories_payload: list[Any],
-    mirrored_files_payload: list[Any],
-) -> tuple[dict[str, int], dict[str, int]]:
-    counts = {"inserted": 0, "updated": 0, "unchanged": 0, "unkeyed_inserted": 0}
-    mirrored_file_counts = {"mirrored_files_inserted": 0, "mirrored_files_updated": 0, "mirrored_files_unchanged": 0}
-    if not database_path.exists():
-        return classify_snapshot_against_empty_database(memories_payload, mirrored_files_payload)
-
+def parse_snapshot_time(value: Any) -> datetime | None:
     try:
-        with connect_read_only(database_path) as connection:
-            memories_available = table_exists_for_connection(connection, "memories")
-            mirrored_files_available = table_exists_for_connection(connection, "mirrored_files")
-            if not memories_available and not mirrored_files_available:
-                return classify_snapshot_against_empty_database(memories_payload, mirrored_files_payload)
-
-            for item in memories_payload:
-                memory, _, _, _, _ = memory_input_from_snapshot(item)
-                if memory.memory_key is None:
-                    counts["unkeyed_inserted"] += 1
-                elif not memories_available:
-                    counts["inserted"] += 1
-                else:
-                    existing = fetch_memory_key_row(connection, memory.project, memory.scope, memory.kind, memory.memory_key)
-                    if existing is None:
-                        counts["inserted"] += 1
-                    elif memory_matches_existing(existing, memory):
-                        counts["unchanged"] += 1
-                    else:
-                        counts["updated"] += 1
-
-            for item in mirrored_files_payload:
-                mirrored_file = mirrored_file_from_snapshot(item)
-                if not mirrored_files_available:
-                    mirrored_file_counts["mirrored_files_inserted"] += 1
-                    continue
-                existing = connection.execute(
-                    """
-                    SELECT content_sha256 FROM mirrored_files
-                    WHERE project = ? AND path = ?
-                    ORDER BY id DESC LIMIT 1
-                    """,
-                    (mirrored_file["project"], mirrored_file["path"]),
-                ).fetchone()
-                operation = (
-                    "mirrored_files_inserted" if existing is None else
-                    "mirrored_files_unchanged" if existing["content_sha256"] == mirrored_file["content_sha256"] else
-                    "mirrored_files_updated"
-                )
-                mirrored_file_counts[operation] += 1
-    except ValidationError:
-        raise
-    except Exception as exc:
-        raise DatabaseError(f"Could not dry-run JSON snapshot import against database: {database_path}") from exc
-    return counts, mirrored_file_counts
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-def classify_snapshot_against_empty_database(
-    memories_payload: list[Any],
-    mirrored_files_payload: list[Any],
-) -> tuple[dict[str, int], dict[str, int]]:
-    counts = {"inserted": 0, "updated": 0, "unchanged": 0, "unkeyed_inserted": 0}
-    for item in memories_payload:
-        memory, _, _, _, _ = memory_input_from_snapshot(item)
-        if memory.memory_key is None:
-            counts["unkeyed_inserted"] += 1
+def import_snapshot_rows(
+    db: sqlite3.Connection, memories: list[Any], mirrors: list[Any], *, dry_run: bool, overwrite_newer: bool,
+) -> tuple[dict[str, int], list[dict[str, Any]], list[Any]]:
+    counts = {
+        "inserted": 0, "updated": 0, "unchanged": 0, "unkeyed_inserted": 0, "skipped_conflict": 0,
+        "mirrored_files_inserted": 0, "mirrored_files_updated": 0, "mirrored_files_unchanged": 0,
+        "mirrored_files_skipped_conflict": 0,
+    }
+    conflicts = []
+    accepted_mirrors = []
+
+    def skip_conflict(existing: sqlite3.Row, item: dict[str, Any], **identity: str) -> bool:
+        # Legacy mirrors have only created_at. Never infer freshness from import time.
+        local = existing["updated_at"] if "updated_at" in existing.keys() else existing["created_at"]
+        incoming = item.get("updated_at") or item.get("created_at")
+        before, after = parse_snapshot_time(local), parse_snapshot_time(incoming)
+        if before is not None and after is not None and after > before:
+            return False
+        conflicts.append({
+            **identity, "local_updated_at": local, "incoming_updated_at": incoming,
+            "action": "overwrite" if overwrite_newer else "skip",
+        })
+        return not overwrite_newer
+
+    has_memories = table_exists(db, "memories")
+    for item in memories:
+        memory, created, updated, accessed, visits = memory_input_from_snapshot(item)
+        existing = None
+        if memory.memory_key and has_memories:
+            existing = fetch_memory_key_row(db, memory.project, memory.scope, memory.kind, memory.memory_key)
+        if existing is None:
+            counts["inserted" if memory.memory_key else "unkeyed_inserted"] += 1
+            if not dry_run:
+                insert_memory_snapshot(db, memory, created, updated, accessed, visits)
+        elif memory_matches_existing(existing, memory):
+            counts["unchanged"] += 1
+        elif skip_conflict(existing, item, project=memory.project, scope=memory.scope, kind=memory.kind, memory_key=memory.memory_key):
+            counts["skipped_conflict"] += 1
         else:
-            counts["inserted"] += 1
-    return counts, {"mirrored_files_inserted": len(mirrored_files_payload), "mirrored_files_updated": 0, "mirrored_files_unchanged": 0}
+            counts["updated"] += 1
+            if not dry_run:
+                update_memory_snapshot(db, existing["id"], memory, updated, accessed, visits)
 
-
-def table_exists_for_connection(connection, table_name: str) -> bool:
-    row = connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'virtual table') AND name = ?",
-        (table_name,),
-    ).fetchone()
-    return row is not None
+    has_mirrors = table_exists(db, "mirrored_files")
+    for item in mirrors:
+        mirror = mirrored_file_from_snapshot(item)
+        existing = None
+        if has_mirrors:
+            existing = db.execute(
+                "SELECT * FROM mirrored_files WHERE project = ? AND path = ? ORDER BY id DESC LIMIT 1",
+                (mirror["project"], mirror["path"]),
+            ).fetchone()
+        if existing is not None and existing["content_sha256"] == mirror["content_sha256"]:
+            counts["mirrored_files_unchanged"] += 1
+        elif existing is not None and skip_conflict(existing, item, project=mirror["project"], path=mirror["path"]):
+            counts["mirrored_files_skipped_conflict"] += 1
+            continue
+        else:
+            counts["mirrored_files_inserted" if existing is None else "mirrored_files_updated"] += 1
+            if not dry_run:
+                db.execute(
+                    """INSERT INTO mirrored_files(project, path, content, content_sha256, source_agent, created_at, updated_at)
+                       VALUES (:project, :path, :content, :content_sha256, :source_agent, :created_at, :updated_at)
+                       ON CONFLICT(project, path) DO UPDATE SET
+                       content = excluded.content, content_sha256 = excluded.content_sha256,
+                       source_agent = excluded.source_agent, updated_at = excluded.updated_at""",
+                    mirror,
+                )
+        accepted_mirrors.append(item)
+    return counts, conflicts, accepted_mirrors
 
 
 def verify_json_snapshot_restore(snapshot_path: Path) -> dict[str, Any]:
@@ -887,141 +868,6 @@ def fetch_memory_key_row(connection, project: str, scope: str, kind: str, memory
     ).fetchone()
 
 
-def search_fts(
-    connection,
-    *,
-    project: str,
-    query: str,
-    limit: int,
-    scope: str | None,
-    kind: str | None,
-    tag: str | None,
-    min_importance: int | None,
-) -> list[dict[str, Any]]:
-    try:
-        return execute_fts_search(
-            connection,
-            project=project,
-            fts_query=query,
-            limit=limit,
-            scope=scope,
-            kind=kind,
-            tag=tag,
-            min_importance=min_importance,
-        )
-    except sqlite3.OperationalError:
-        tokenized_query = build_tokenized_fts_query(query)
-        if not tokenized_query:
-            return []
-        return execute_fts_search(
-            connection,
-            project=project,
-            fts_query=tokenized_query,
-            limit=limit,
-            scope=scope,
-            kind=kind,
-            tag=tag,
-            min_importance=min_importance,
-        )
-
-
-def execute_fts_search(
-    connection,
-    *,
-    project: str,
-    fts_query: str,
-    limit: int,
-    scope: str | None,
-    kind: str | None,
-    tag: str | None,
-    min_importance: int | None,
-) -> list[dict[str, Any]]:
-    clauses = ["m.project = ?", "memories_fts MATCH ?"]
-    parameters: list[object] = [project, fts_query]
-    append_filters(clauses, parameters, scope=scope, kind=kind, tag=tag, min_importance=min_importance)
-    parameters.append(limit)
-    rows = connection.execute(
-        f"""
-        SELECT m.*, bm25(memories_fts) AS score
-        FROM memories_fts
-        JOIN memories AS m ON m.id = memories_fts.rowid
-        WHERE {' AND '.join(clauses)}
-        ORDER BY m.importance DESC, score ASC, m.updated_at DESC, m.id DESC
-        LIMIT ?
-        """,
-        tuple(parameters),
-    ).fetchall()
-    return rows_to_search_results(rows, "fts5")
-
-
-def search_like(
-    connection,
-    *,
-    project: str,
-    query: str,
-    limit: int,
-    scope: str | None,
-    kind: str | None,
-    tag: str | None,
-    min_importance: int | None,
-) -> list[dict[str, Any]]:
-    terms = split_query_terms(query)
-    if not terms:
-        return []
-    clauses = ["project = ?"]
-    parameters: list[object] = [project]
-    for term in terms:
-        clauses.append("(LOWER(content) LIKE ? ESCAPE '\\' OR LOWER(tags) LIKE ? ESCAPE '\\')")
-        pattern = f"%{escape_like(term.lower())}%"
-        parameters.extend([pattern, pattern])
-    append_filters(clauses, parameters, scope=scope, kind=kind, tag=tag, min_importance=min_importance)
-    parameters.append(limit)
-    rows = connection.execute(
-        f"""
-        SELECT *, NULL AS score
-        FROM memories
-        WHERE {' AND '.join(clauses)}
-        ORDER BY importance DESC, updated_at DESC, id DESC
-        LIMIT ?
-        """,
-        tuple(parameters),
-    ).fetchall()
-    return rows_to_search_results(rows, "like")
-
-
-def append_filters(
-    clauses: list[str],
-    parameters: list[object],
-    *,
-    scope: str | None,
-    kind: str | None,
-    tag: str | None,
-    min_importance: int | None,
-) -> None:
-    if scope:
-        clauses.append("scope = ?" if not clauses[0].startswith("m.") else "m.scope = ?")
-        parameters.append(scope.strip())
-    if kind:
-        clauses.append("kind = ?" if not clauses[0].startswith("m.") else "m.kind = ?")
-        parameters.append(kind.strip())
-    if tag:
-        normalized_tags = normalize_tags((tag,))
-        if normalized_tags:
-            clauses.append("(',' || tags || ',') LIKE ?" if not clauses[0].startswith("m.") else "(',' || m.tags || ',') LIKE ?")
-            parameters.append(f"%,{normalized_tags[0]},%")
-    if min_importance is not None:
-        clauses.append("importance >= ?" if not clauses[0].startswith("m.") else "m.importance >= ?")
-        parameters.append(min_importance)
-
-
-def rows_to_search_results(rows, backend: str) -> list[dict[str, Any]]:
-    results: list[dict[str, Any]] = []
-    for row in rows:
-        memory = memory_from_row(row)
-        results.append({"memory": memory.to_dict(), "score": row["score"], "search_backend": backend})
-    return results
-
-
 def touch_search_results(connection, results: list[dict[str, Any]]) -> None:
     ids = [int(result["memory"]["id"]) for result in results]
     for memory_id in ids:
@@ -1041,19 +887,6 @@ def touch_memory(connection, memory_id: int) -> None:
         """,
         (memory_id,),
     )
-
-
-def split_query_terms(query: str) -> list[str]:
-    return re.findall(r"[\w]+", query, flags=re.UNICODE)
-
-
-def build_tokenized_fts_query(query: str) -> str:
-    terms = split_query_terms(query)
-    return " ".join(f'"{term}"' for term in terms)
-
-
-def escape_like(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def display_path(path: Path, project_root: Path | None) -> str:
@@ -1300,54 +1133,10 @@ def apply_mirrored_file_restore(actions: list[tuple[Path, str, bool, str | None]
                 temporary.unlink(missing_ok=True)
 
 
-def import_mirrored_file_snapshot(connection, item: Any) -> str:
-    mirrored_file = mirrored_file_from_snapshot(item)
-    existing = connection.execute(
-        """
-        SELECT id, content_sha256 FROM mirrored_files
-        WHERE project = ? AND path = ?
-        """,
-        (mirrored_file["project"], mirrored_file["path"]),
-    ).fetchone()
-    if existing is not None:
-        if existing["content_sha256"] == mirrored_file["content_sha256"]:
-            return "mirrored_files_unchanged"
-        connection.execute(
-            """UPDATE mirrored_files SET content = ?, content_sha256 = ?, source_agent = ?, updated_at = ?
-               WHERE id = ?""",
-            (mirrored_file["content"], mirrored_file["content_sha256"], mirrored_file["source_agent"], mirrored_file["updated_at"], existing["id"]),
-        )
-        return "mirrored_files_updated"
-    connection.execute(
-        """
-        INSERT INTO mirrored_files(project, path, content, content_sha256, source_agent, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            mirrored_file["project"],
-            mirrored_file["path"],
-            mirrored_file["content"],
-            mirrored_file["content_sha256"],
-            mirrored_file["source_agent"],
-            mirrored_file["created_at"],
-            mirrored_file["updated_at"],
-        ),
-    )
-    return "mirrored_files_inserted"
-
-def import_memory_snapshot(connection, item: Any) -> str:
-    memory, created_at, updated_at, last_accessed_at, access_count = memory_input_from_snapshot(item)
-    if memory.memory_key is None:
-        insert_memory_snapshot(connection, memory, created_at, updated_at, last_accessed_at, access_count)
-        return "unkeyed_inserted"
-
-    existing = fetch_memory_key_row(connection, memory.project, memory.scope, memory.kind, memory.memory_key)
-    if existing is None:
-        insert_memory_snapshot(connection, memory, created_at, updated_at, last_accessed_at, access_count)
-        return "inserted"
-    if memory_matches_existing(existing, memory):
-        return "unchanged"
-
+def update_memory_snapshot(
+    connection: sqlite3.Connection, memory_id: int, memory: MemoryInput,
+    updated_at: str, last_accessed_at: str | None, access_count: int,
+) -> None:
     connection.execute(
         """
         UPDATE memories
@@ -1372,10 +1161,9 @@ def import_memory_snapshot(connection, item: Any) -> str:
             updated_at,
             last_accessed_at,
             access_count,
-            int(existing["id"]),
+            memory_id,
         ),
     )
-    return "updated"
 
 
 def memory_input_from_snapshot(item: Any) -> tuple[MemoryInput, str, str, str | None, int]:

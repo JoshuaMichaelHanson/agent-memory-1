@@ -1,6 +1,6 @@
 # Backlog
 
-Use this file as the operational checklist until the SQLite memory database is available.
+Use this file to track release work. SQLite remains the authoritative memory store.
 
 ## Phase 0: Bootstrap Project Control
 
@@ -171,7 +171,7 @@ Use this file as the operational checklist until the SQLite memory database is a
 
 - [ ] Add CI when the project is closer to being shared or hosted on GitHub.
 - [ ] Validate Windows, Linux, macOS, and supported Python versions.
-- [ ] Build wheel/sdist and smoke-test installed console script.
+- [x] Build wheel/sdist and smoke-test the installed console script for 0.3.0 on Windows with Python 3.14.
 - [ ] Add publishing/package checks if distribution becomes a goal.
 
 ## Version 0.2.0: Mirrored Markdown Restore
@@ -182,3 +182,37 @@ Use this file as the operational checklist until the SQLite memory database is a
 - [x] Add explicit unattended overwrite and database-only options.
 - [x] Keep dry-run and snapshot verification free of file writes.
 - [x] Reject unsafe restore paths and test restore behavior.
+
+## Version 0.2.0 retrieval review
+
+- [x] Compare SQLite project memory with Relate and test retrieval of current decisions. See `retrieval-baseline-v020` in the memory export.
+
+## Version 0.3.0 — Retrieval and freshness
+
+- [x] Search stable keys with FTS5 and LIKE, prioritizing exact keys within the requested filters.
+- [x] Rebuild the legacy index from existing rows on initialization and preserve read-only access before upgrade.
+- [x] Handle common English questions and add optional Markdown excerpts with `search --include-mirrors`.
+- [x] Warn about stale, missing, unreadable and unsafe Markdown mirrors in `doctor`.
+- [x] Detect conflicting snapshot imports in preview and real runs. Preserve newer local data by default.
+- [x] Clarify pipx and checkout commands and cover the retrieval review examples with regression tests.
+
+## Version 0.4.0 — Memory relationships
+
+- [ ] Add a project-scoped SQLite links table with a backed-up migration, stable portable identities and snapshot round-trip tests.
+- [ ] Support `SUPERSEDES`, `DEPENDS_ON`, `RELATED_TO`, `CONTRADICTS`, `DERIVED_FROM` and `APPLIES_TO`. Define direction, deletion and cycle handling.
+- [ ] Expose `link`, `related --depth`, `history` and `search --current-only` through MemoryService and the CLI. Bound recursive traversal and deduplicate results.
+- [ ] Preserve prior decisions. Test that old terminology can lead to the current decision while history still shows what changed and why.
+
+## Version 0.5.0 — Optional MCP server
+
+- [ ] Add an optional MCP dependency and a local stdio entry point. Keep the base CLI dependency-free.
+- [ ] Wrap MemoryService for search, get, put, recent, related, supersede and doctor. Reuse database resolution, validation, sensitive-content checks and structured errors.
+- [ ] Document Codex and Claude configuration, project boundaries, read-only operation and explicit write access.
+- [ ] Test tool discovery, CLI parity, access restrictions and operation without the MCP extra installed.
+
+## Version 0.6.0 — Optional Relate evaluation
+
+- [ ] Select representative dependency and impact questions. Measure SQLite retrieval quality, latency and setup cost first.
+- [ ] Prototype an optional Relate extra with `graph build` for a disposable, project-scoped graph derived from SQLite. Keep writes in MemoryService.
+- [ ] Evaluate `graph related` and `graph impact` against the same questions. Include only explicitly selected code and project data.
+- [ ] Test rebuilds, stale graph detection and operation without Relate. Document results before deciding whether to ship the integration.
