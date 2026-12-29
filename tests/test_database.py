@@ -24,8 +24,8 @@ class DatabaseTests(unittest.TestCase):
         second = initialize_database(path)
 
         self.assertTrue(path.exists())
-        self.assertEqual(first.schema_version, "2")
-        self.assertEqual(second.schema_version, "2")
+        self.assertEqual(first.schema_version, "3")
+        self.assertEqual(second.schema_version, "3")
         self.assertIn(second.search_backend, {"fts5", "like"})
         self.assertEqual(second.journal_mode.lower(), "wal")
 
@@ -73,7 +73,7 @@ class DatabaseTests(unittest.TestCase):
 
         self.assertTrue(status.database_exists)
         self.assertTrue(status.initialized)
-        self.assertEqual(status.schema_version, "2")
+        self.assertEqual(status.schema_version, "3")
         self.assertEqual(status.total_memory_count, 0)
         self.assertEqual(status.project, "demo")
         self.assertEqual(status.journal_mode, "wal")
@@ -106,7 +106,7 @@ class DatabaseTests(unittest.TestCase):
         with sqlite3.connect(backups[0]) as connection:
             old_count = connection.execute("SELECT COUNT(*) FROM mirrored_files").fetchone()[0]
 
-        self.assertEqual(result.schema_version, "2")
+        self.assertEqual(result.schema_version, "3")
         self.assertEqual(rows, [(2, "new")])
         self.assertEqual(old_count, 2)
         with sqlite3.connect(path) as connection:

@@ -7,6 +7,7 @@ import sqlite3
 from typing import Any
 
 from .models import memory_from_row, normalize_tags
+from .relationships import Graph, Ref, read_links
 
 
 QUESTION = re.compile(r"^(how|what|where|when|why|which|can|could|should|do|does|is|are)\s", re.I)
@@ -36,7 +37,7 @@ def like_terms(terms: list[str], columns: tuple[str, ...]) -> tuple[str, list[st
 def search_records(
     connection: sqlite3.Connection, *, project: str, query: str, limit: int,
     scope: str | None, kind: str | None, tag: str | None, min_importance: int | None,
-    use_fts: bool, include_mirrors: bool,
+    use_fts: bool, include_mirrors: bool, current_only: bool = False,
 ) -> list[dict[str, Any]]:
     clauses = ["m.project = ?"]
     params: list[object] = [project]
@@ -56,14 +57,42 @@ def search_records(
     expression, terms = query_terms(query)
     backend = "fts5" if use_fts else "like"
 
+    graph = Graph(read_links(connection, project, "SUPERSEDES")) if current_only else None
+    # Several ranked hits can lead to one replacement. Stop only after resolving
+    # and deduplicating enough results, without fetching the whole candidate list.
+    candidate_limit = -1 if graph and graph.successors else limit
+    hits: dict[int, dict[str, Any]] = {}
+
+    def collect(rows: sqlite3.Cursor) -> None:
+        for row in rows:
+            match = row
+            if graph and row["memory_key"]:
+                source = Ref.from_row(row)
+                current = graph.current(source)
+                if current != source:
+                    match = connection.execute(
+                        f"""SELECT m.* FROM memories m WHERE {where}
+                            AND m.scope = ? AND m.kind = ? AND m.memory_key = ?""",
+                        (*params, *current),
+                    ).fetchone()
+                    if match is None:
+                        continue
+            if match["id"] in hits:
+                continue
+            result = {"memory": memory_from_row(match).to_dict(), "score": row["score"], "search_backend": backend}
+            if match is not row:
+                result["matched_from"] = {"id": row["id"], **source._asdict()}
+            hits[match["id"]] = result
+            if len(hits) == limit:
+                break
+
     # Treat a literal key as a lookup even if it contains operators or punctuation.
-    exact = connection.execute(
+    collect(connection.execute(
         f"""SELECT m.*, NULL AS score FROM memories m
             WHERE {where} AND m.memory_key = ? COLLATE NOCASE
             ORDER BY m.importance DESC, m.updated_at DESC, m.id DESC LIMIT ?""",
-        (*params, query, limit),
-    ).fetchall()
-    hits = {row["id"]: row for row in exact}
+        (*params, query, candidate_limit),
+    ))
     if terms and len(hits) < limit:
         if use_fts:
             sql = f"""SELECT m.*, bm25(memories_fts, 1, 1, 3) AS score
@@ -71,23 +100,21 @@ def search_records(
                       WHERE {where} AND memories_fts MATCH ?
                       ORDER BY m.importance DESC, score, m.updated_at DESC, m.id DESC LIMIT ?"""
             try:
-                rows = connection.execute(sql, (*params, expression, limit)).fetchall()
+                rows = connection.execute(sql, (*params, expression, candidate_limit))
             except sqlite3.OperationalError:
                 literal = " ".join(f'"{term}"' for term in terms)
-                rows = connection.execute(sql, (*params, literal, limit)).fetchall()
+                rows = connection.execute(sql, (*params, literal, candidate_limit))
         else:
             match, patterns = like_terms(terms, ("m.content", "m.tags", "m.memory_key"))
             rows = connection.execute(
                 f"""SELECT m.*, NULL AS score FROM memories m WHERE {where} AND {match}
                     ORDER BY m.importance DESC, m.updated_at DESC, m.id DESC LIMIT ?""",
-                (*params, *patterns, limit),
-            ).fetchall()
-        hits.update((row["id"], row) for row in rows)
+                (*params, *patterns, candidate_limit),
+            )
+        collect(rows)
+        rows.close()
 
-    results = [
-        {"memory": memory_from_row(row).to_dict(), "score": row["score"], "search_backend": backend}
-        for row in list(hits.values())[:limit]
-    ]
+    results = list(hits.values())
     # Mirrors have no kind, scope, tags or importance and cannot satisfy those filters.
     if include_mirrors and len(clauses) == 1 and terms and len(results) < limit:
         results.extend(search_mirrors(connection, project, terms, limit - len(results)))

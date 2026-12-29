@@ -9,7 +9,7 @@ from typing import Any
 
 from .errors import DatabaseError
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 
 FTS_SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
@@ -101,18 +101,27 @@ def initialize_database(database_path: Path) -> InitializeResult:
         if existing_version == "1":
             back_up_database(connection, database_path, "schema-v1")
             migrate_v1_to_v2(connection)
-        elif existing_version == SCHEMA_VERSION and mirror_timestamp_defaults_missing(connection):
-            back_up_database(connection, database_path, "schema-v2-repair")
-            repair_v2_mirror_defaults(connection)
+        elif existing_version == "2":
+            back_up_database(connection, database_path, "schema-v2")
         elif existing_version not in (None, SCHEMA_VERSION):
             raise DatabaseError(f"Unsupported database schema version: {existing_version}")
+        if existing_version in ("2", SCHEMA_VERSION) and mirror_timestamp_defaults_missing(connection):
+            if existing_version == SCHEMA_VERSION:
+                back_up_database(connection, database_path, "schema-v3-repair")
+            repair_v2_mirror_defaults(connection)
         schema_text = read_schema_text()
         with connection:
-            connection.executescript(schema_text)
+            if existing_version in ("1", "2"):
+                # Publish v3 only after both foreign keys and indexes are installed.
+                connection.executescript(
+                    "BEGIN IMMEDIATE;\n" + schema_text
+                    + "\nUPDATE schema_metadata SET value = '3' WHERE key = 'schema_version'; COMMIT;"
+                )
+            else:
+                connection.executescript(schema_text)
             fts5_available = detect_fts5(connection)
             if fts5_available and not has_memories_fts(connection):
-                # Only the derived index changes. Keep the v2 tables and snapshot format.
-                if table_exists(connection, "memories_fts"):
+                if existing_version == SCHEMA_VERSION and table_exists(connection, "memories_fts"):
                     back_up_database(connection, database_path, "fts-v2")
                 connection.executescript(
                     """
@@ -183,7 +192,7 @@ def migrate_v1_to_v2(connection: sqlite3.Connection) -> None:
             connection.execute("DROP TABLE mirrored_files")
             connection.execute("ALTER TABLE mirrored_files_v2 RENAME TO mirrored_files")
             connection.execute("CREATE INDEX idx_mirrored_files_project_path ON mirrored_files(project, path)")
-            connection.execute("UPDATE schema_metadata SET value = ? WHERE key = 'schema_version'", (SCHEMA_VERSION,))
+            connection.execute("UPDATE schema_metadata SET value = '2' WHERE key = 'schema_version'")
     except sqlite3.Error as exc:
         raise DatabaseError("Could not migrate database schema from 1 to 2; the original database backup remains available.") from exc
 

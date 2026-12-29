@@ -78,3 +78,5 @@ temp/
 .agent-memory/memory.db-wal
 .agent-memory/*.tmp
 .agent-memory/*.bak
+.agent-memory/*.bak-shm
+.agent-memory/*.bak-wal

@@ -230,14 +230,14 @@ Never build SQL by concatenating user-provided values.
 
 Place the schema in `schema.sql`.
 
-```sql`
+```sql
 CREATE TABLE IF NOT EXISTS schema_metadata (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
 
 INSERT INTO schema_metadata(key, value)
-VALUES ('schema_version', '2')
+VALUES ('schema_version', '3')
 ON CONFLICT(key) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS memories (
@@ -307,6 +307,33 @@ CREATE TABLE IF NOT EXISTS mirrored_files (
 
 CREATE INDEX IF NOT EXISTS idx_mirrored_files_project_path
     ON mirrored_files(project, path);
+
+CREATE TABLE IF NOT EXISTS memory_links (
+    project TEXT NOT NULL,
+    source_scope TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    target_scope TEXT NOT NULL,
+    target_kind TEXT NOT NULL,
+    target_key TEXT NOT NULL,
+    type TEXT NOT NULL CHECK (type IN (
+        'SUPERSEDES', 'DEPENDS_ON', 'RELATED_TO', 'CONTRADICTS', 'DERIVED_FROM', 'APPLIES_TO'
+    )),
+    reason TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(project, source_scope, source_kind, source_key, type, target_scope, target_kind, target_key),
+    CHECK ((source_scope, source_kind, source_key) <> (target_scope, target_kind, target_key)),
+    FOREIGN KEY(project, source_scope, source_kind, source_key)
+        REFERENCES memories(project, scope, kind, memory_key) ON DELETE CASCADE,
+    FOREIGN KEY(project, target_scope, target_kind, target_key)
+        REFERENCES memories(project, scope, kind, memory_key) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_links_target
+    ON memory_links(project, target_scope, target_kind, target_key, type);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_links_successor
+    ON memory_links(project, target_scope, target_kind, target_key)
+    WHERE type = 'SUPERSEDES';
 ```
 
 ## Full-text search
@@ -347,7 +374,7 @@ BEGIN
 END;
 ```
 
-On initialization, back up a database with the previous two-column index. Replace the derived index and triggers in one transaction and rebuild from existing memories. Keep schema version 2. Reads before upgrade use LIKE.
+On initialization, back up a database with the previous two-column index. Replace the derived index and triggers in one transaction and rebuild from existing memories. The FTS rebuild is independent of the schema v3 relationship migration. Reads before an index upgrade use LIKE.
 
 Some Python SQLite builds may not include FTS5.
 
@@ -793,6 +820,7 @@ Options:
 --min-importance 1..5
 --limit N
 --include-mirrors
+--current-only
 --no-touch
 --json
 ```
@@ -852,6 +880,17 @@ When the fallback backend is active:
 Catch malformed FTS query syntax and safely retry using a quoted or tokenized query.
 
 ---
+
+## Version 0.4.0 relationships
+
+Initialize SQLite schema v3 with a backup of the source database before upgrading v1 or v2. Use two composite foreign keys to identify endpoints by scope, kind and memory key within the same project. Cascade deletion of incident edges. Link-free legacy databases remain readable before upgrade.
+
+- `link` connects distinct, keyed records. Resolve local IDs or unambiguous project keys. Protect the optional reason with the existing sensitive-content checks. An identical link is unchanged. A conflicting reason fails.
+- `SUPERSEDES` points from replacement to predecessor. Only one direct replacement is allowed per predecessor. Reject cycles within each of `SUPERSEDES`, `DEPENDS_ON` and `DERIVED_FROM`. Treat `RELATED_TO` and `CONTRADICTS` as symmetric. `APPLIES_TO` is directed and may form cycles.
+- `related` traverses breadth first, optionally filtering direction and type. Return each neighbor once at its minimum depth, excluding the starting memory. Allow 1 to 8 hops with a default of 1.
+- `history` follows successors to the current memory and shows earlier decisions and link reasons starting from there. Bound both traversal result sets to at most 100 records and indicate truncation. Traversals never touch access metadata.
+- `search --current-only` resolves matching historical records to current replacements before deduplication and limiting. Enforce project and filters on the match and replacement. Include the original match identity for redirects. Touch only returned memories. Keep ordinary search and keyed upsert behavior unchanged.
+- Export relationships only between selected memories. Use snapshot v2 for linked exports and v1 otherwise. Validate endpoints, reasons, cycles and uniqueness in dry runs and real imports. Merge using portable keys, omit links for skipped conflicts and commit accepted edges in the same transaction as the memories. Include links in Markdown review exports.
 
 ## `recent`
 

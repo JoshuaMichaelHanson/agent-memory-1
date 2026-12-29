@@ -31,6 +31,8 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("agent-memory <command> --help", payload["section"])
         self.assertIn("search", {command["name"] for command in payload["commands"]})
         self.assertIn("copy", {command["name"] for command in payload["commands"]})
+        self.assertTrue({"link", "related", "history"} <= {command["name"] for command in payload["commands"]})
+        self.assertIn("--current-only", payload["section"])
 
     def test_install_instructions_inserts_updates_and_becomes_unchanged(self) -> None:
         output = self.output_path()
