@@ -13,6 +13,7 @@ from .doctor import run_doctor
 from .errors import AgentMemoryError, FileOperationError, MemoryNotFoundError, ValidationError
 from .instructions import DEFAULT_AGENT_FILE, build_agent_instructions, build_agent_instructions_payload, install_agent_instructions
 from .models import Memory, MemoryInput
+from .relationships import MAX_DEPTH, MAX_HISTORY, TYPES
 from .service import MemoryService
 
 SUCCESS = 0
@@ -141,7 +142,39 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--limit", type=int, default=10, help="Maximum records to return, from 1 to 100.")
     search_parser.add_argument("--no-touch", action="store_true", help="Do not update access metadata.")
     search_parser.add_argument("--include-mirrors", action="store_true", help="Include matching mirrored Markdown excerpts after memories.")
+    search_parser.add_argument("--current-only", action="store_true", help="Resolve superseded memories to their latest replacement.")
     search_parser.set_defaults(handler=handle_search)
+
+    link = subparsers.add_parser("link", help="Connect two keyed memories in one project.", formatter_class=JsonHelpFormatter)
+    add_common_options(link)
+    link.add_argument("--project", help="Required for keys. Optional safety check for IDs.")
+    for side in ("from", "to"):
+        endpoint = link.add_mutually_exclusive_group(required=True)
+        endpoint.add_argument(f"--{side}", dest=f"{side}_id", type=int, help="Local memory ID.")
+        endpoint.add_argument(f"--{side}-key", help="Stable memory key.")
+        link.add_argument(f"--{side}-kind", help="Narrow the lookup by kind.")
+        link.add_argument(f"--{side}-scope", help="Narrow the lookup by scope.")
+    link.add_argument("--type", required=True, dest="link_type", help=", ".join(TYPES))
+    link.add_argument("--reason", default="", help="Why these memories are connected.")
+    link.add_argument("--allow-sensitive", action="store_true", help="Allow sensitive text in the link reason.")
+    link.set_defaults(handler=handle_link)
+
+    for name, help_text in (("related", "Follow links from one memory."),
+                            ("history", "Show the current decision and earlier decisions it superseded.")):
+        walk = subparsers.add_parser(name, help=help_text, formatter_class=JsonHelpFormatter)
+        add_common_options(walk)
+        root = walk.add_mutually_exclusive_group(required=True)
+        root.add_argument("--id", dest="memory_id", type=int)
+        root.add_argument("--key", dest="memory_key")
+        walk.add_argument("--project", help="Required for keys. Optional safety check for IDs.")
+        walk.add_argument("--scope")
+        walk.add_argument("--kind")
+        walk.add_argument("--limit", type=int, default=20 if name == "related" else MAX_HISTORY)
+        if name == "related":
+            walk.add_argument("--direction", choices=("both", "in", "out"), default="both")
+            walk.add_argument("--type", dest="link_type", help=", ".join(TYPES))
+            walk.add_argument("--depth", type=int, default=1, help=f"Maximum hops (1 to {MAX_DEPTH}).")
+        walk.set_defaults(handler=handle_traversal)
 
     copy_parser = subparsers.add_parser("copy", help="Copy one memory into another project explicitly.", formatter_class=JsonHelpFormatter)
     add_common_options(copy_parser)
@@ -350,12 +383,59 @@ def handle_get(args: argparse.Namespace) -> int:
     return SUCCESS
 
 
+def describe_link(link: dict[str, Any]) -> str:
+    left, right = link["source"], link["target"]
+    reason = f" - {link['reason']}" if link["reason"] else ""
+    return (f"{left['scope']}/{left['kind']}/{left['memory_key']} {link['type']} "
+            f"{right['scope']}/{right['kind']}/{right['memory_key']}{reason}")
+
+
+def handle_link(args: argparse.Namespace) -> int:
+    config = resolve_config(args.db)
+    result = MemoryService(config.database_path).link(
+        project=args.project, link_type=args.link_type, reason=args.reason, allow_sensitive=args.allow_sensitive,
+        from_id=args.from_id, to_id=args.to_id, from_key=args.from_key, to_key=args.to_key,
+        from_scope=args.from_scope, to_scope=args.to_scope, from_kind=args.from_kind, to_kind=args.to_kind,
+    )
+    if args.json:
+        write_json(with_context(result, "link", config))
+    else:
+        print(f"{result['operation'].capitalize()} - {describe_link(result['link'])}")
+    return SUCCESS
+
+
+def handle_traversal(args: argparse.Namespace) -> int:
+    config = resolve_config(args.db)
+    service = MemoryService(config.database_path)
+    options = dict(project=args.project, memory_id=args.memory_id, memory_key=args.memory_key,
+                   scope=args.scope, kind=args.kind, limit=args.limit)
+    if args.command == "history":
+        result = service.history(**options)
+    else:
+        result = service.related(**options, depth=args.depth, direction=args.direction, link_type=args.link_type)
+    if args.json:
+        write_json(with_context(result, args.command, config))
+    else:
+        if not result["results"]:
+            print("No related memories found.")
+        for item in result["results"]:
+            print("Current decision" if item["depth"] == 0 else f"Depth {item['depth']}")
+            for link in item["links"]:
+                print(describe_link(link))
+            print_memory(Memory(**item["memory"]))
+            print()
+        if result["truncated"]:
+            print("Result limit reached.")
+    return SUCCESS
+
+
 def handle_search(args: argparse.Namespace) -> int:
     config = resolve_config(args.db)
     results = MemoryService(config.database_path).search(
         project=args.project,
         query=args.query,
         include_mirrors=args.include_mirrors,
+        current_only=args.current_only,
         scope=args.scope,
         kind=args.kind,
         tag=args.tag,
@@ -555,6 +635,9 @@ def handle_import_json(args: argparse.Namespace) -> int:
                 f"Mirrored Markdown: {file_restore['created']} created, {file_restore['overwritten']} overwritten, "
                 f"{file_restore['unchanged']} unchanged, {file_restore['skipped_conflict']} conflicts skipped."
             )
+        if result["link_count"]:
+            print(f"Relationships: {result['links_inserted']} inserted, {result['links_unchanged']} unchanged, "
+                  f"{result['links_skipped_conflict']} skipped due to memory conflicts.")
         for conflict in result["conflicts"]:
             label = conflict.get("path") or f"{conflict['scope']}/{conflict['kind']}/{conflict['memory_key']}"
             action = "Overwrite" if args.overwrite_newer else "Skip"
@@ -632,6 +715,8 @@ def print_search_result(result: dict[str, Any]) -> None:
     memory_payload = result["memory"]
     memory = Memory(**memory_payload)
     print_memory_summary(memory)
+    if "matched_from" in result:
+        print(f"Matched earlier memory: {result['matched_from']['memory_key']}")
     if result.get("score") is not None:
         print(f"Score: {result['score']}")
     print()

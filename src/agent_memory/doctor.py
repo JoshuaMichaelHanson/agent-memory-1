@@ -258,6 +258,8 @@ def check_snapshot_restore(project_root: Path) -> DoctorCheck:
         "JSON snapshot restores into a temporary database.",
         path=str(snapshot),
         count=result["count"],
+        link_count=result["link_count"],
+        links_inserted=result["links_inserted"],
         inserted=result["inserted"],
         updated=result["updated"],
         unchanged=result["unchanged"],

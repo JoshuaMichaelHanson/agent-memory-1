@@ -14,6 +14,7 @@ from .database import connect_read_only, connect_writable, has_memories_fts, ini
 from .errors import DatabaseError, FileOperationError, MemoryNotFoundError, ValidationError
 from .markdown import render_memory_export
 from .models import Memory, MemoryInput, PutResult, content_sha256, memory_from_row, normalize_content, serialize_tags
+from .relationships import MAX_DEPTH, MAX_HISTORY, Graph, Link, Ref, lookup, normalize_type, read_links, snapshot_links
 from .search import search_records
 from .security import validate_no_sensitive_content
 
@@ -149,12 +150,77 @@ class MemoryService:
         except Exception as exc:
             raise DatabaseError(f"Could not read memory from database: {self.database_path}") from exc
 
+    def link(
+        self, *, link_type: str, project: str | None = None, reason: str = "",
+        from_id: int | None = None, to_id: int | None = None,
+        from_key: str | None = None, to_key: str | None = None,
+        from_scope: str | None = None, to_scope: str | None = None,
+        from_kind: str | None = None, to_kind: str | None = None,
+        allow_sensitive: bool = False,
+    ) -> dict[str, Any]:
+        name = normalize_type(link_type)
+        if not self.database_path.exists():
+            raise MemoryNotFoundError("No memories to link.")
+        try:
+            initialize_database(self.database_path)
+            with closing(connect_writable(self.database_path)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                source = lookup(db, project=project, memory_id=from_id, key=from_key, kind=from_kind, scope=from_scope)
+                target = lookup(db, project=project, memory_id=to_id, key=to_key, kind=to_kind, scope=to_scope)
+                if source["project"] != target["project"]:
+                    raise ValidationError("Both memories must belong to the same project.")
+                project = source["project"]
+                link = Link.create(Ref.from_row(source), Ref.from_row(target), name, reason, allow_sensitive=allow_sensitive)
+                graph = Graph(read_links(db, project, name))
+                inserted = graph.add(link)
+                if inserted:
+                    link.insert(db, project)
+                return {"project": project, "operation": "inserted" if inserted else "unchanged", "link": link.to_dict()}
+        except sqlite3.Error as exc:
+            raise DatabaseError("Could not store relationship.") from exc
+
+    def related(
+        self, *, memory_id: int | None = None, project: str | None = None, memory_key: str | None = None,
+        scope: str | None = None, kind: str | None = None, depth: int = 1, limit: int = 20,
+        link_type: str | None = None, direction: str = "both",
+    ) -> dict[str, Any]:
+        if not 1 <= depth <= MAX_DEPTH:
+            raise ValidationError(f"Depth must be between 1 and {MAX_DEPTH}.")
+        if direction not in ("in", "out", "both"):
+            raise ValidationError("Direction must be in, out or both.")
+        return self._traverse(memory_id, project, memory_key, scope, kind, depth, limit, direction,
+                              normalize_type(link_type) if link_type is not None else None, history=False)
+
+    def history(
+        self, *, memory_id: int | None = None, project: str | None = None, memory_key: str | None = None,
+        scope: str | None = None, kind: str | None = None, limit: int = MAX_HISTORY,
+    ) -> dict[str, Any]:
+        return self._traverse(memory_id, project, memory_key, scope, kind, MAX_HISTORY, limit, "out",
+                              "SUPERSEDES", history=True)
+
+    def _traverse(
+        self, memory_id: int | None, project: str | None, memory_key: str | None, scope: str | None,
+        kind: str | None, depth: int, limit: int, direction: str, link_type: str | None, *, history: bool,
+    ) -> dict[str, Any]:
+        validate_limit(limit)
+        if not self.database_path.exists():
+            raise MemoryNotFoundError("No memories to traverse.")
+        try:
+            with closing(connect_read_only(self.database_path)) as db, db:
+                db.execute("BEGIN")
+                root = lookup(db, project=project, memory_id=memory_id, key=memory_key, scope=scope, kind=kind)
+                graph = Graph(read_links(db, root["project"], link_type))
+                return graph.traverse(db, root, history=history, depth=depth, limit=limit, direction=direction)
+        except sqlite3.Error as exc:
+            raise DatabaseError("Could not read relationships.") from exc
+
     def search(
         self,
         *,
         project: str,
         query: str,
         include_mirrors: bool = False,
+        current_only: bool = False,
         limit: int = 10,
         scope: str | None = None,
         kind: str | None = None,
@@ -175,10 +241,12 @@ class MemoryService:
             connection_factory = connect_writable if touch else connect_read_only
             with connection_factory(self.database_path) as connection:
                 with connection:
+                    if current_only:
+                        connection.execute("BEGIN IMMEDIATE" if touch else "BEGIN")
                     results = search_records(
                         connection, project=project, query=query, limit=limit,
                         scope=scope, kind=kind, tag=tag, min_importance=min_importance,
-                        use_fts=has_memories_fts(connection), include_mirrors=include_mirrors,
+                        use_fts=has_memories_fts(connection), include_mirrors=include_mirrors, current_only=current_only,
                     )
                     if touch:
                         touch_search_results(connection, [hit for hit in results if "memory" in hit])
@@ -417,35 +485,13 @@ class MemoryService:
         if limit is not None:
             validate_limit(limit)
         validate_min_importance(min_importance)
-        if not self.database_path.exists():
-            memories: list[Memory] = []
-        else:
-            clauses = ["project = ?"]
-            parameters: list[object] = [project]
-            if min_importance is not None:
-                clauses.append("importance >= ?")
-                parameters.append(min_importance)
-            limit_clause = ""
-            if limit is not None:
-                limit_clause = "LIMIT ?"
-                parameters.append(limit)
-            try:
-                with connect_read_only(self.database_path) as connection:
-                    rows = connection.execute(
-                        f"""
-                        SELECT * FROM memories
-                        WHERE {' AND '.join(clauses)}
-                        ORDER BY kind ASC, importance DESC, updated_at DESC, COALESCE(memory_key, printf('%012d', id)) ASC
-                        {limit_clause}
-                        """,
-                        tuple(parameters),
-                    ).fetchall()
-                    memories = [memory_from_row(row) for row in rows]
-            except Exception as exc:
-                raise DatabaseError(f"Could not export memories from database: {self.database_path}") from exc
+        memories, links, _ = select_export(
+            self.database_path, project=project, limit=limit, min_importance=min_importance, mirrors=False,
+        )
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        markdown = render_memory_export(project=project, source_database=export_source_database_label(self.database_path), memories=memories)
+        markdown = render_memory_export(project=project, source_database=export_source_database_label(self.database_path),
+                                        memories=memories, links=links)
         tmp_path = output_path.with_name(f"{output_path.name}.{os.getpid()}.tmp")
         try:
             tmp_path.write_text(markdown, encoding="utf-8")
@@ -460,6 +506,7 @@ class MemoryService:
             "project": project,
             "output": str(output_path),
             "count": len(memories),
+            "link_count": len(links),
         }
 
     def export_json_snapshot(
@@ -475,21 +522,22 @@ class MemoryService:
         if limit is not None:
             validate_limit(limit)
         validate_min_importance(min_importance)
-        memories = select_memories_for_export(
+        memories, links, mirrored_files = select_export(
             self.database_path,
             project=project,
             limit=limit,
             min_importance=min_importance,
         )
-        mirrored_files = select_mirrored_files_for_export(self.database_path, project=project)
         snapshot = {
-            "format": "agent-memory.snapshot.v1",
+            "format": "agent-memory.snapshot.v2" if links else "agent-memory.snapshot.v1",
             "project": project,
             "source_database": export_source_database_label(self.database_path),
             "exported_at": current_utc_timestamp(),
             "memories": [memory.to_dict() for memory in memories],
             "mirrored_files": mirrored_files,
         }
+        if links:
+            snapshot["links"] = [link.to_dict() for link in links]
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = output_path.with_name(f"{output_path.name}.{os.getpid()}.tmp")
@@ -510,6 +558,7 @@ class MemoryService:
             "count": len(memories),
             "memory_count": len(memories),
             "mirrored_file_count": len(mirrored_files),
+            "link_count": len(links),
         }
         if verify:
             result["verification"] = verify_json_snapshot_restore(output_path)
@@ -545,6 +594,8 @@ class MemoryService:
                 counts, conflicts, accepted_mirrors = import_snapshot_rows(
                     db, memories_payload, mirrored_files_payload, dry_run=dry_run, overwrite_newer=overwrite_newer,
                 )
+                counts.update(import_links(db, snapshot.get("project"), validation["links"], conflicts,
+                                           dry_run=dry_run, overwrite_newer=overwrite_newer))
         except ValidationError:
             raise
         except sqlite3.Error as exc:
@@ -597,8 +648,10 @@ def validate_json_snapshot(*, input_path: Path, allow_sensitive: bool = False) -
         snapshot: dict[str, Any] = {"format": None, "project": None, "memories": [], "mirrored_files": []}
     else:
         snapshot = dict(raw_snapshot)
-        if snapshot.get("format") != "agent-memory.snapshot.v1":
-            errors.append("Snapshot format must be agent-memory.snapshot.v1.")
+        if snapshot.get("format") not in ("agent-memory.snapshot.v1", "agent-memory.snapshot.v2"):
+            errors.append("Unsupported snapshot format. Expected agent-memory.snapshot.v1 or agent-memory.snapshot.v2.")
+        if snapshot.get("format") == "agent-memory.snapshot.v2" and "links" not in snapshot:
+            errors.append("Version 2 snapshots require a links array.")
 
         raw_memories = snapshot.get("memories")
         if isinstance(raw_memories, list):
@@ -612,6 +665,7 @@ def validate_json_snapshot(*, input_path: Path, allow_sensitive: bool = False) -
         else:
             errors.append("Snapshot mirrored_files must be an array when supplied.")
 
+    keys: set[Ref] = set()
     for index, item in enumerate(memories_payload):
         try:
             memory, _, _, _, _ = memory_input_from_snapshot(item)
@@ -622,8 +676,21 @@ def validate_json_snapshot(*, input_path: Path, allow_sensitive: bool = False) -
             validate_no_sensitive_content(memory.content, location=f"JSON snapshot memories[{index}] content", allow_sensitive=allow_sensitive)
         except ValidationError as exc:
             errors.append(f"memories[{index}]: {exc}")
+        if snapshot.get("links") and memory.project != snapshot.get("project"):
+            errors.append(f"memories[{index}]: Linked snapshots must contain only the declared project.")
         if memory.memory_key is None:
             unkeyed_memory_count += 1
+        elif memory.project == snapshot.get("project"):
+            ref = Ref(memory.scope, memory.kind, memory.memory_key)
+            if snapshot.get("links") and ref in keys:
+                errors.append(f"memories[{index}]: Duplicate key in linked snapshot.")
+            keys.add(ref)
+
+    links = []
+    try:
+        links = snapshot_links(snapshot.get("links", []), snapshot.get("project"), keys, allow_sensitive=allow_sensitive)
+    except ValidationError as exc:
+        errors.append(str(exc))
 
     for index, item in enumerate(mirrored_files_payload):
         try:
@@ -631,6 +698,8 @@ def validate_json_snapshot(*, input_path: Path, allow_sensitive: bool = False) -
         except ValidationError as exc:
             errors.append(f"mirrored_files[{index}]: {exc}")
             continue
+        if snapshot.get("links") and mirrored_file["project"] != snapshot.get("project"):
+            errors.append(f"mirrored_files[{index}]: Linked snapshots must contain only the declared project.")
         try:
             validate_no_sensitive_content(
                 mirrored_file["content"],
@@ -650,6 +719,7 @@ def validate_json_snapshot(*, input_path: Path, allow_sensitive: bool = False) -
     snapshot["mirrored_files"] = mirrored_files_payload
     return {
         "snapshot": snapshot,
+        "links": links,
         "errors": errors,
         "warnings": warnings,
         "error_count": len(errors),
@@ -663,6 +733,7 @@ def validate_json_snapshot(*, input_path: Path, allow_sensitive: bool = False) -
 def snapshot_validation_public_payload(validation: dict[str, Any]) -> dict[str, Any]:
     return {
         "ok": validation["error_count"] == 0,
+        "link_count": len(validation["links"]),
         "error_count": validation["error_count"],
         "warning_count": validation["warning_count"],
         "errors": validation["errors"],
@@ -757,6 +828,30 @@ def import_snapshot_rows(
     return counts, conflicts, accepted_mirrors
 
 
+def import_links(
+    db: sqlite3.Connection, project: str, links: list[Link], conflicts: list[dict[str, Any]],
+    *, dry_run: bool, overwrite_newer: bool,
+) -> dict[str, int]:
+    counts = {"link_count": len(links), "links_inserted": 0, "links_unchanged": 0, "links_skipped_conflict": 0}
+    if not links:
+        return counts
+    skipped = {
+        Ref(c["scope"], c["kind"], c["memory_key"]) for c in conflicts
+        if not overwrite_newer and "memory_key" in c and c["project"] == project
+    }
+    graph = Graph(read_links(db, project))
+    for link in links:
+        if link.source in skipped or link.target in skipped:
+            counts["links_skipped_conflict"] += 1
+        elif graph.add(link):
+            counts["links_inserted"] += 1
+            if not dry_run:
+                link.insert(db, project)
+        else:
+            counts["links_unchanged"] += 1
+    return counts
+
+
 def verify_json_snapshot_restore(snapshot_path: Path) -> dict[str, Any]:
     temp_db = snapshot_path.with_name(f"{snapshot_path.name}.{os.getpid()}.verify.db")
     cleanup_sqlite_database(temp_db)
@@ -767,6 +862,8 @@ def verify_json_snapshot_restore(snapshot_path: Path) -> dict[str, Any]:
     return {
         "ok": True,
         "memory_count": result["memory_count"],
+        "link_count": result["link_count"],
+        "links_inserted": result["links_inserted"],
         "mirrored_file_count": result["mirrored_file_count"],
         "inserted": result["inserted"],
         "updated": result["updated"],
@@ -899,56 +996,43 @@ def display_path(path: Path, project_root: Path | None) -> str:
     return str(path)
 
 
-def select_memories_for_export(
-    database_path: Path,
-    *,
-    project: str,
-    limit: int | None = None,
-    min_importance: int | None = None,
-) -> list[Memory]:
+def select_export(
+    database_path: Path, *, project: str, limit: int | None, min_importance: int | None, mirrors: bool = True,
+) -> tuple[list[Memory], list[Link], list[dict[str, Any]]]:
     if not database_path.exists():
-        return []
-    clauses = ["project = ?"]
-    parameters: list[object] = [project]
-    if min_importance is not None:
-        clauses.append("importance >= ?")
-        parameters.append(min_importance)
-    limit_clause = ""
-    if limit is not None:
-        limit_clause = "LIMIT ?"
-        parameters.append(limit)
-    with connect_read_only(database_path) as connection:
-        rows = connection.execute(
-            f"""
-            SELECT * FROM memories
-            WHERE {' AND '.join(clauses)}
-            ORDER BY kind ASC, importance DESC, updated_at DESC, COALESCE(memory_key, printf('%012d', id)) ASC
-            {limit_clause}
-            """,
-            tuple(parameters),
-        ).fetchall()
-        return [memory_from_row(row) for row in rows]
+        return [], [], []
+    # Read the selected records and their links from the same SQLite snapshot.
+    try:
+        with closing(connect_read_only(database_path)) as db, db:
+            db.execute("BEGIN")
+            rows = db.execute(
+                """SELECT * FROM memories WHERE project = ? AND importance >= ?
+                   ORDER BY kind ASC, importance DESC, updated_at DESC, COALESCE(memory_key, printf('%012d', id)) ASC
+                   LIMIT ?""",
+                (project, min_importance or 1, limit or -1),
+            ).fetchall()
+            keys = {Ref.from_row(row) for row in rows if row["memory_key"]}
+            links = [link for link in read_links(db, project) if link.source in keys and link.target in keys]
+            files = select_mirrored_files_for_export(db, project=project) if mirrors else []
+            return [memory_from_row(row) for row in rows], links, files
+    except sqlite3.Error as exc:
+        raise DatabaseError(f"Could not export memories from database: {database_path}") from exc
 
 
-
-
-def select_mirrored_files_for_export(database_path: Path, *, project: str) -> list[dict[str, Any]]:
-    if not database_path.exists():
-        return []
-    with connect_read_only(database_path) as connection:
-        has_updated_at = any(row["name"] == "updated_at" for row in connection.execute("PRAGMA table_info(mirrored_files)"))
-        updated_at_expression = "updated_at" if has_updated_at else "created_at AS updated_at"
-        latest_only = "" if has_updated_at else "AND id IN (SELECT MAX(id) FROM mirrored_files GROUP BY project, path)"
-        rows = connection.execute(
-            f"""
-            SELECT id, project, path, content, content_sha256, source_agent, created_at, {updated_at_expression}
-            FROM mirrored_files
-            WHERE project = ? {latest_only}
-            ORDER BY path ASC, created_at ASC, id ASC
-            """,
-            (project,),
-        ).fetchall()
-        return [mirrored_file_row_to_dict(row) for row in rows]
+def select_mirrored_files_for_export(connection: sqlite3.Connection, *, project: str) -> list[dict[str, Any]]:
+    has_updated_at = any(row["name"] == "updated_at" for row in connection.execute("PRAGMA table_info(mirrored_files)"))
+    updated_at_expression = "updated_at" if has_updated_at else "created_at AS updated_at"
+    latest_only = "" if has_updated_at else "AND id IN (SELECT MAX(id) FROM mirrored_files GROUP BY project, path)"
+    rows = connection.execute(
+        f"""
+        SELECT id, project, path, content, content_sha256, source_agent, created_at, {updated_at_expression}
+        FROM mirrored_files
+        WHERE project = ? {latest_only}
+        ORDER BY path ASC, created_at ASC, id ASC
+        """,
+        (project,),
+    ).fetchall()
+    return [mirrored_file_row_to_dict(row) for row in rows]
 
 
 def mirrored_file_row_to_dict(row) -> dict[str, Any]:

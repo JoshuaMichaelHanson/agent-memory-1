@@ -3,9 +3,19 @@
 
 # Agent Memory: agent-memory-1
 
-Generated: 2026-12-26T03:04:11Z
+Generated: 2026-12-26T21:33:01Z
 
 ## Architecture
+
+### memory-relationships
+
+- ID: 22
+- Importance: 5
+- Scope: project
+- Updated: 2026-12-26T21:33:00.123Z
+- Tags: relationships, snapshot
+
+Version 0.4.0 adds project-scoped links to SQLite schema v3 using compound keys. Preserve a decision by creating a distinct keyed replacement and linking new SUPERSEDES old with a reason. Use history to inspect predecessors, related for bounded traversal and search --current-only to resolve older terms to the latest record. Snapshots with links use v2 and require 0.4.0 or newer. Link-free exports retain snapshot v1.
 
 ### snapshot-mirrored-files
 
@@ -88,10 +98,10 @@ Do not commit the live .agent-memory SQLite database files. Git ignores memory.d
 - ID: 2
 - Importance: 5
 - Scope: project
-- Updated: 2026-12-26T03:03:59.267Z
+- Updated: 2026-12-26T21:33:00.323Z
 - Tags: architecture, relate, sqlite
 
-Keep SQLite as the canonical store for agent-memory. The 0.4.0 roadmap adds SQLite relationships and 0.5.0 plans an optional MCP adapter. For 0.6.0 evaluate Relate only as a rebuildable optional graph with SQLite as the source of truth.
+Keep SQLite as the canonical store for agent-memory. Version 0.4.0 implements SQLite relationships. The 0.5.0 roadmap plans an optional MCP adapter. For 0.6.0 evaluate Relate only as a rebuildable optional graph with SQLite as the source of truth.
 
 ### mirror-latest-only
 
@@ -102,6 +112,16 @@ Keep SQLite as the canonical store for agent-memory. The 0.4.0 roadmap adds SQLi
 - Tags: mirror
 
 Since schema v2, mirror-file stores one current row per project and path and updates it on content changes. Migration backs up v1 then keeps the highest-ID row per path; legacy snapshots collapse to the highest-ID mirror. Since CLI version 0.2.0, import-json also recreates missing mirrored Markdown under the project root, prompts before overwriting differing files in interactive terminals, and skips conflicts in noninteractive runs unless --overwrite-files is supplied. Database-only import is available with --no-restore-files.
+
+### mirror-revision-identity-v1
+
+- ID: 21
+- Importance: 2
+- Scope: project
+- Updated: 2026-12-26T21:32:59.880Z
+- Tags: historical, mirror
+
+Historical policy from schema v1, replaced in commit 4cc6166. Store multiple mirrored revisions using project, path and content hash for revision identity. Returning to earlier content could not reliably identify the latest version.
 
 ## Diagnostic
 
@@ -222,3 +242,9 @@ Follow docs/BACKLOG.md for the release roadmap. As of 0.3.0 the wheel and source
 - Tags: bootstrap, docs
 
 Before the SQLite database is available, use WORKING_MEMORY.md and docs/BACKLOG.md as temporary durable context. After Phase 8 cutover, write durable memory to SQLite first and keep WORKING_MEMORY.md as legacy fallback only.
+
+## Memory relationships
+
+- `project/architecture/memory-relationships` RELATED_TO `project/architecture/search-retrieval` — Current-only search follows replacement links before limiting results.
+- `project/architecture/memory-relationships` DEPENDS_ON `project/decision/sqlite-canonical-store` — SQLite foreign keys enforce project boundaries and remove links when a memory is deleted.
+- `project/decision/mirror-latest-only` SUPERSEDES `project/decision/mirror-revision-identity-v1` — Git retains earlier versions. Keeping one row per path avoids ambiguity when a file returns to previous content.

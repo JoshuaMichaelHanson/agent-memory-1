@@ -44,10 +44,10 @@ class CliSmokeTests(unittest.TestCase):
         self.assertIn("agent-memory", result.stdout)
         self.assertIn("status", result.stdout)
 
-    def test_version_is_0_3_0(self) -> None:
+    def test_version_is_0_4_0(self) -> None:
         result = self.run_agent_memory("--version")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("0.3.0", result.stdout)
+        self.assertIn("0.4.0", result.stdout)
 
     def test_mirror_search_and_snapshot_conflict_flags(self) -> None:
         db = self.db_path()
@@ -100,7 +100,7 @@ class CliSmokeTests(unittest.TestCase):
         init_payload = json.loads(init_result.stdout)
         self.assertTrue(init_payload["ok"])
         self.assertEqual(init_payload["command"], "init")
-        self.assertEqual(init_payload["schema_version"], "2")
+        self.assertEqual(init_payload["schema_version"], "3")
         self.assertTrue(db_path.exists())
         self.assertIn(init_payload["search_backend"], {"fts5", "like"})
 
@@ -115,7 +115,7 @@ class CliSmokeTests(unittest.TestCase):
         self.assertEqual(status_result.returncode, 0, status_result.stderr)
         status_payload = json.loads(status_result.stdout)
         self.assertTrue(status_payload["initialized"])
-        self.assertEqual(status_payload["schema_version"], "2")
+        self.assertEqual(status_payload["schema_version"], "3")
         self.assertEqual(status_payload["project"], "demo")
         self.assertEqual(status_payload["total_memory_count"], 0)
         self.assertTrue(status_payload["wal_enabled"])

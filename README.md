@@ -12,7 +12,7 @@ SQLite is canonical. Markdown files are only bootstrap context, compatibility sn
 
 ## Current Status
 
-Version 0.3.0 supports these commands.
+Version 0.4.0 supports these commands.
 
 - `init`
 - `status`
@@ -22,6 +22,9 @@ Version 0.3.0 supports these commands.
 - `put`
 - `get`
 - `search`
+- `link`
+- `related`
+- `history`
 - `recent`
 - `copy`
 - `delete`
@@ -98,9 +101,9 @@ pipx install agent-memory
 
 ## Quick Start
 
-Use `agent-memory` after a pipx install. The command runs inside its own environment. Use `python -m agent_memory` only with an interpreter that has the package installed, such as this checkout's activated development environment. Check `agent-memory --version` before using 0.3.0 options.
+Use `agent-memory` after a pipx install. The command runs inside its own environment. Use `python -m agent_memory` only with an interpreter that has the package installed, such as this checkout's activated development environment. Check `agent-memory --version` before using 0.4.0 options.
 
-For an existing database, run `agent-memory init` once from the project root to upgrade the search index. It backs up a legacy index with the database, rebuilds it from existing rows and retains schema v2. Until initialization or the next `put`, `mirror-file` or real import, older indexes use the LIKE fallback.
+Upgrade all clients sharing the database before running `agent-memory init` in the project root. Version 0.4.0 backs up schema v1 or v2 beside the database before installing schema v3. Commands that initialize storage, including `put`, `link`, `mirror-file` and a real import, also perform this upgrade. Keep the backup until you verify the new database and exports. See [snapshot compatibility](docs/MEMORY_SYNC.md#snapshot-rules).
 
 PowerShell
 ```powershell
@@ -231,6 +234,35 @@ Add `--include-mirrors` to search stored Markdown paths and text. Matching memor
 agent-memory search "How do I run the tests?" --project demo --include-mirrors --no-touch --json
 agent-memory search "canonical SQLite" --project demo --kind decision --tag sqlite --limit 5 --json
 ```
+
+### Decision history and relationships
+
+When a decision changes, **give the replacement a new key**. Reusing the same key edits the original in place. Link the new decision to the old one and record why it changed.
+
+```powershell
+agent-memory put --project demo --kind decision --key mirror-revisions --content "Retain every mirrored revision."
+agent-memory put --project demo --kind decision --key mirror-latest --content "Keep one copy per path."
+agent-memory link --project demo --from-key mirror-latest --to-key mirror-revisions --type SUPERSEDES --reason "Git retains previous versions."
+agent-memory search "mirrored revision" --project demo --current-only --json
+agent-memory history --project demo --key mirror-revisions
+agent-memory related --project demo --key mirror-latest --depth 2 --json
+```
+
+The search finds the old wording and returns `mirror-latest`. JSON includes `matched_from` for a redirected hit. Both memories must satisfy any filters. Only returned memories receive access updates, once each, unless you use `--no-touch`. Ordinary search includes historical records. `--current-only` applies to memories and leaves optional Markdown excerpts unchanged.
+
+| Type | Meaning of A → B | Rule |
+|---|---|---|
+| `SUPERSEDES` | A replaces B | One direct replacement per old memory. No cycles. |
+| `DEPENDS_ON` | A requires B | No dependency cycles. |
+| `DERIVED_FROM` | A draws on B | No derivation cycles. |
+| `APPLIES_TO` | A concerns B | Directed. Cycles allowed. |
+| `RELATED_TO` | A and B share context | Symmetric. |
+| `CONTRADICTS` | A and B disagree | Symmetric. Neither is automatically preferred. |
+
+- **Link** keyed records in one project. You can use local IDs such as `link --from 18 --to 11 --type related_to`. With keys, supply `--project` and disambiguate with `--from-kind`, `--from-scope`, `--to-kind` or `--to-scope`. Identical links are idempotent. Self-links and conflicting reasons fail. The sensitive-content check also covers reasons.
+- **Explore** with `related --id 18 --direction both --depth 2`. Choose `in`, `out` or `both` and optionally restrict every hop with `--type`. Depth defaults to 1 and ranges from 1 to 8. The default limit is 20. Each reachable memory appears once at its shortest distance with the links from its first parent.
+- **Review** with `history --id 18`. Start anywhere in a replacement chain to see the current decision followed by its predecessors and the stated reasons. Both traversal commands accept `--project` and `--key` with optional `--kind` and `--scope`. Both are read-only and accept `--limit` up to 100. Check `truncated` in JSON for omitted results.
+- **Delete** removes incident links and leaves the other memories intact. Deleting an intermediate decision splits its chain. Copying a memory to another project carries no links.
 
 ### `recent`
 

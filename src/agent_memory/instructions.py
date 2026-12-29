@@ -54,6 +54,9 @@ def build_agent_instructions(project: str) -> str:
             f"- Store durable decisions with stable keys: `agent-memory put --project {project} --kind decision --key short-name --content \"Decision text\" --importance 5 --json`.",
             "- Use kinds such as `decision`, `architecture`, `command`, `constraint`, `workflow`, `note`, and `workaround`.",
             "- Use tags for technologies, subsystems, and workflows so later searches are precise.",
+            "- To preserve a changed decision, give the replacement a new key. Updating the old key edits it in place.",
+            f'- Link decisions with `agent-memory link --project {project} --from-key new-key --to-key old-key --type SUPERSEDES --reason "Why it changed"`.',
+            f"- Use `search --current-only` for active guidance and `agent-memory history --project {project} --key old-key` for prior decisions.",
             "- Do not store secrets, credentials, tokens, private keys, protected personal data, or unreviewed sensitive content.",
             "",
             "### Markdown Files",
@@ -103,6 +106,18 @@ def build_agent_instructions_payload(project: str) -> dict[str, Any]:
             {
                 "name": "put",
                 "example": f"agent-memory put --project {project} --kind decision --key short-name --content \"Decision text\" --importance 5 --json",
+            },
+            {
+                "name": "link",
+                "example": f'agent-memory link --project {project} --from-key new-key --to-key old-key --type SUPERSEDES --reason "Why it changed" --json',
+            },
+            {
+                "name": "related",
+                "example": f"agent-memory related --project {project} --key new-key --depth 2 --json",
+            },
+            {
+                "name": "history",
+                "example": f"agent-memory history --project {project} --key old-key --json",
             },
             {
                 "name": "mirror-file",

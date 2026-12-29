@@ -5,9 +5,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .models import Memory
+from .relationships import Link
 
 
-def render_memory_export(*, project: str, source_database: Path | str, memories: list[Memory]) -> str:
+def render_memory_export(*, project: str, source_database: Path | str, memories: list[Memory],
+                         links: list[Link] | None = None) -> str:
     lines: list[str] = [
         "<!-- GENERATED FILE. DO NOT EDIT DIRECTLY. -->",
         f"<!-- Source: {source_database} -->",
@@ -28,6 +30,12 @@ def render_memory_export(*, project: str, source_database: Path | str, memories:
         for memory in sorted(grouped[kind], key=memory_sort_key):
             lines.extend(render_memory(memory))
             lines.append("")
+
+    if links:
+        lines.extend(["## Memory relationships", ""])
+        for link in links:
+            reason = f" — {link.reason}" if link.reason else ""
+            lines.append(f"- `{'/'.join(link.source)}` {link.type} `{'/'.join(link.target)}`{reason}")
 
     if not memories:
         lines.append("No memories matched the export criteria.")

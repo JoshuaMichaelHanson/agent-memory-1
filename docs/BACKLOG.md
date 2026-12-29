@@ -198,10 +198,10 @@ Use this file to track release work. SQLite remains the authoritative memory sto
 
 ## Version 0.4.0 — Memory relationships
 
-- [ ] Add a project-scoped SQLite links table with a backed-up migration, stable portable identities and snapshot round-trip tests.
-- [ ] Support `SUPERSEDES`, `DEPENDS_ON`, `RELATED_TO`, `CONTRADICTS`, `DERIVED_FROM` and `APPLIES_TO`. Define direction, deletion and cycle handling.
-- [ ] Expose `link`, `related --depth`, `history` and `search --current-only` through MemoryService and the CLI. Bound recursive traversal and deduplicate results.
-- [ ] Preserve prior decisions. Test that old terminology can lead to the current decision while history still shows what changed and why.
+- [x] Add a project-scoped SQLite links table with a backed-up migration, stable portable identities and snapshot round-trip tests.
+- [x] Support `SUPERSEDES`, `DEPENDS_ON`, `RELATED_TO`, `CONTRADICTS`, `DERIVED_FROM` and `APPLIES_TO`. Define direction, deletion and cycle handling.
+- [x] Expose `link`, `related --depth`, `history` and `search --current-only` through MemoryService and the CLI. Bound recursive traversal and deduplicate results.
+- [x] Preserve prior decisions. Test that old terminology can lead to the current decision while history still shows what changed and why.
 
 ## Version 0.5.0 — Optional MCP server
 
