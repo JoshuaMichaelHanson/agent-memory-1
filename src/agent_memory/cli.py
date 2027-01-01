@@ -233,7 +233,27 @@ def build_parser() -> argparse.ArgumentParser:
     import_json_parser.add_argument("--overwrite-files", action="store_true", help="Overwrite differing mirrored Markdown files without prompting.")
     import_json_parser.add_argument("--overwrite-newer", action="store_true", help="Allow conflicting snapshot rows to replace newer local database records.")
     import_json_parser.set_defaults(handler=handle_import_json)
+
+    mcp = subparsers.add_parser("mcp", help="Serve one project over MCP stdio (requires the mcp extra).",
+                                allow_abbrev=False)
+    mcp.add_argument("--project", required=True, help="Only this project is accessible to tools.")
+    mcp.add_argument("--root", type=Path, help="Working directory for Git root discovery and relative database paths.")
+    mcp.add_argument("--db", type=Path, help="Override AGENT_MEMORY_DB and the project-local default.")
+    mode = mcp.add_mutually_exclusive_group()
+    mode.add_argument("--read-only", action="store_true", help="Expose only read tools (default).")
+    mode.add_argument("--allow-writes", action="store_true", help="Also expose memory_put and memory_supersede.")
+    mcp.set_defaults(handler=handle_mcp, json=False, debug=False)
     return parser
+
+
+def handle_mcp(args: argparse.Namespace) -> int:
+    from .mcp_server import serve
+
+    if args.root is not None and not args.root.is_dir():
+        raise ValidationError("--root must point to an existing directory.")
+    config = resolve_config(args.db, cwd=args.root)
+    serve(config, project=args.project, allow_writes=args.allow_writes)
+    return SUCCESS
 
 
 def add_common_options(parser: argparse.ArgumentParser) -> None:

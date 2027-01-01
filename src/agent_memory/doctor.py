@@ -71,17 +71,20 @@ class DoctorResult:
         }
 
 
-def run_doctor(*, database_path: Path, project_root: Path, project: str) -> DoctorResult:
-    checks = [
-        check_path_resolution(database_path, project_root),
-        check_parent_writable(database_path),
-    ]
-    checks.extend(check_database(database_path, project))
+def run_doctor(*, database_path: Path, project_root: Path, project: str, read_only: bool = False) -> DoctorResult:
+    checks = [check_path_resolution(database_path, project_root)]
+    if not read_only:
+        checks.append(check_parent_writable(database_path))
+    checks.extend(check_database(database_path, project, project_only=read_only))
     if any(check.name == "database_readable" and check.status == "pass" for check in checks):
         checks.append(check_mirror_freshness(database_path, project_root, project))
     checks.extend(check_gitignore(project_root, database_path))
     checks.extend(check_tracked_exports(project_root))
-    checks.append(check_snapshot_restore(project_root))
+    if read_only:
+        for name in ("database_parent_writable", "snapshot_restore"):
+            checks.append(DoctorCheck(name, "skipped", "This check needs temporary writes.", {}))
+    else:
+        checks.append(check_snapshot_restore(project_root))
     return DoctorResult(project=project, database_path=database_path, project_root=project_root, checks=tuple(checks))
 
 
@@ -125,9 +128,9 @@ def check_parent_writable(database_path: Path) -> DoctorCheck:
     return pass_check("database_parent_writable", "Database parent directory is writable.", path=str(parent))
 
 
-def check_database(database_path: Path, project: str) -> list[DoctorCheck]:
+def check_database(database_path: Path, project: str, *, project_only: bool = False) -> list[DoctorCheck]:
     try:
-        status = inspect_database(database_path, project)
+        status = inspect_database(database_path, project, project_only=project_only)
     except Exception as exc:
         return [fail_check("database_readable", "Database could not be inspected.", database=str(database_path), error=str(exc))]
 

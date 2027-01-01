@@ -87,24 +87,28 @@ class MemoryService:
         except Exception as exc:
             raise DatabaseError(f"Could not write memory to database: {self.database_path}") from exc
 
-    def get_by_id(self, memory_id: int, *, touch: bool = True) -> Memory | None:
+    def get_by_id(self, memory_id: int, *, touch: bool = True, project: str | None = None) -> Memory | None:
         if memory_id < 1:
             raise ValidationError("Memory ID must be a positive integer.")
+        if project is not None:
+            project = validate_project(project)
         if not self.database_path.exists():
             return None
 
+        sql = "SELECT * FROM memories WHERE id = ? AND (? IS NULL OR project = ?)"
+        params = (memory_id, project, project)
         try:
             if touch:
                 with connect_writable(self.database_path) as connection:
                     with connection:
-                        row = connection.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+                        row = connection.execute(sql, params).fetchone()
                         if row is None:
                             return None
                         touch_memory(connection, memory_id)
                         return fetch_memory_by_id(connection, memory_id)
 
             with connect_read_only(self.database_path) as connection:
-                row = connection.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+                row = connection.execute(sql, params).fetchone()
                 return memory_from_row(row) if row is not None else None
         except ValidationError:
             raise

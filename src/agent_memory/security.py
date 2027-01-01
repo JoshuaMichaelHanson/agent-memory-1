@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .errors import ValidationError
+from .errors import SensitiveContentError
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +62,7 @@ def validate_no_sensitive_content(content: str, *, location: str, allow_sensitiv
     summary = "; ".join(f"{finding.label} on line {finding.line_number}" for finding in findings[:3])
     if len(findings) > 3:
         summary += f"; {len(findings) - 3} more"
-    raise ValidationError(
+    raise SensitiveContentError(
         f"Sensitive content detected in {location}: {summary}. "
         "Remove the sensitive value or rerun with --allow-sensitive for intentional local-only storage."
     )
