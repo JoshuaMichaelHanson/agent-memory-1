@@ -229,7 +229,7 @@ def repair_v2_mirror_defaults(connection: sqlite3.Connection) -> None:
         raise DatabaseError("Could not repair mirrored file timestamp defaults; the original database backup remains available.") from exc
 
 
-def inspect_database(database_path: Path, project: str) -> StatusResult:
+def inspect_database(database_path: Path, project: str, *, project_only: bool = False) -> StatusResult:
     if not database_path.exists():
         return StatusResult(
             database_path=database_path,
@@ -254,8 +254,13 @@ def inspect_database(database_path: Path, project: str) -> StatusResult:
         initialized = schema_version is not None and table_exists(connection, "memories")
         journal_mode = get_journal_mode(connection)
         search_backend = "fts5" if has_memories_fts(connection) else "like"
-        total_memory_count = count_memories(connection) if initialized else None
-        most_recent_update = get_most_recent_update(connection) if initialized else None
+        if initialized and project_only:
+            total_memory_count, most_recent_update = connection.execute(
+                "SELECT COUNT(*), MAX(updated_at) FROM memories WHERE project = ?", (project,)
+            ).fetchone()
+        else:
+            total_memory_count = count_memories(connection) if initialized else None
+            most_recent_update = get_most_recent_update(connection) if initialized else None
 
     return StatusResult(
         database_path=database_path,

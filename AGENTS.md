@@ -1,5 +1,7 @@
 # Agent Instructions
 
+**Upgrading agent-memory in another application?** Follow [docs/UPGRADING.md](docs/UPGRADING.md) at the requested GitHub revision. Run the app checks in the target repository using its project name, database and instructions. The workflow below applies only to development of agent-memory itself. Never import this repository's project snapshot into a consuming application.
+
 This project dogfoods the Python CLI named `agent-memory`.
 
 Persistent project memory is stored in the local SQLite database:

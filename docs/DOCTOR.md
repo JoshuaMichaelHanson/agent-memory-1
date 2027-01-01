@@ -35,6 +35,8 @@ The command returns `ok: true` when the diagnostic command ran successfully. Set
 
 This lets scripts distinguish command execution from environment health.
 
+The optional `memory_doctor` MCP tool reports counts and update times only for the configured project. It marks `database_parent_writable` and `snapshot_restore` as skipped because they require temporary writes. This also applies when the server permits memory writes. Use the CLI for the full diagnostic.
+
 ## Checks
 
 The doctor checks:

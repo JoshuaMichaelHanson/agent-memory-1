@@ -26,6 +26,10 @@ class ValidationError(AgentMemoryError):
     exit_code = 5
 
 
+class SensitiveContentError(ValidationError):
+    """A write contains potentially sensitive data."""
+
+
 class FileOperationError(AgentMemoryError):
     code = "FILE_OPERATION_ERROR"
     exit_code = 6

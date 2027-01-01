@@ -205,10 +205,11 @@ Use this file to track release work. SQLite remains the authoritative memory sto
 
 ## Version 0.5.0 — Optional MCP server
 
-- [ ] Add an optional MCP dependency and a local stdio entry point. Keep the base CLI dependency-free.
-- [ ] Wrap MemoryService for search, get, put, recent, related, supersede and doctor. Reuse database resolution, validation, sensitive-content checks and structured errors.
-- [ ] Document Codex and Claude configuration, project boundaries, read-only operation and explicit write access.
-- [ ] Test tool discovery, CLI parity, access restrictions and operation without the MCP extra installed.
+- [x] Add an optional MCP dependency and a local stdio entry point. Keep the base CLI dependency-free.
+- [x] Wrap MemoryService for search, get, put, recent, related, supersede and doctor. Reuse database resolution, validation, sensitive-content checks and structured errors.
+- [x] Document Codex and Claude configuration, project boundaries, read-only operation and explicit write access.
+- [x] Test tool discovery, CLI parity, access restrictions and operation without the MCP extra installed.
+- [x] Document agent-led upgrades from a GitHub revision and rehearse direct upgrades from 0.2.0, 0.3.0 and 0.4.0. See [the upgrade guide](UPGRADING.md).
 
 ## Version 0.6.0 — Optional Relate evaluation
 

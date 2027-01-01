@@ -1,5 +1,7 @@
 # Agent Onboarding Instructions
 
+For an app already using agent-memory, follow [Upgrading an existing app](UPGRADING.md) at the requested version before refreshing managed instructions.
+
 A globally installed `agent-memory` CLI is useful only after an agent knows it exists. Plain CLIs are not automatically discoverable by models, so Phase 13 adds commands that expose and install the bootstrap instructions directly from the CLI.
 
 ## Commands
@@ -50,9 +52,9 @@ The default operating model is a global CLI install plus a project-local `.agent
 
 The problem is discovery. If an agent starts in a repository with no local instructions, it may not know to run `agent-memory`. The `instructions` command gives users a single command to paste or install into local agent guidance. The generated section also tells agents to use `agent-memory --help` and `agent-memory <command> --help`, and to tell users those help commands exist instead of guessing syntax.
 
-## MCP Future State
+## Optional MCP tools
 
-MCP can make this cleaner later because servers advertise capabilities through the client. A future MCP adapter can expose memory tools, resources, and prompt templates directly. Until then, `agent-memory instructions` and `install-instructions` are the simple CLI bridge.
+Version 0.5.0 adds a project-bound stdio server. [Configure Codex or Claude Code](MCP.md) to discover the five read tools. Only enable the two write tools for a trusted client. Keep the CLI instructions for snapshot handoff and full diagnostics.
 
 ## Safety
 

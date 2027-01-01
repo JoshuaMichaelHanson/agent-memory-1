@@ -3,9 +3,39 @@
 
 # Agent Memory: agent-memory-1
 
-Generated: 2026-12-26T21:33:01Z
+Generated: 2026-12-29T22:22:13Z
 
 ## Architecture
+
+### mcp-stdio-server
+
+- ID: 23
+- Importance: 5
+- Scope: project
+- Updated: 2026-12-29T00:55:31.132Z
+- Tags: mcp, sqlite, stdio
+
+Version 0.5.0 adds the mcp extra. Launch agent-memory-mcp or agent-memory mcp with a fixed --project and optional --root and --db. Default tools are memory_search, memory_get, memory_recent, memory_related and memory_doctor. Reads preserve access counters and skip diagnostic write probes. Only --allow-writes enables memory_put and memory_supersede. See docs/MCP.md for client setup and SDK integration tests.
+
+### agent-onboarding-instructions
+
+- ID: 13
+- Importance: 5
+- Scope: project
+- Updated: 2026-12-29T00:55:30.921Z
+- Tags: agents, cli, onboarding, phase-13
+
+Use agent-memory instructions or its JSON form for onboarding. Use install-instructions for an idempotent managed section in AGENTS.md or another instruction file. The section points agents and users to CLI help and describes MCP retrieval when configured. Keep the CLI for full diagnostics and exports.
+
+### cli-service-separation
+
+- ID: 3
+- Importance: 5
+- Scope: project
+- Updated: 2026-12-29T00:55:30.524Z
+- Tags: cli, mcp, service
+
+The CLI and optional MCP stdio adapter share MemoryService, validation, configuration and doctor checks. Keep SQL and memory behavior in the service layer. Import optional SDK dependencies only when starting MCP.
 
 ### memory-relationships
 
@@ -27,16 +57,6 @@ Version 0.4.0 adds project-scoped links to SQLite schema v3 using compound keys.
 
 Snapshots include memories and current mirrored files. Schema v2 keeps one row per project and path. Import collapses legacy mirrored revisions to the highest ID per path. Version 0.3.0 skips conflicting rows unless the incoming timestamp is newer or --overwrite-newer is specified. Skipped rows cannot restore files. --overwrite-files controls separate file consent.
 
-### agent-onboarding-instructions
-
-- ID: 13
-- Importance: 5
-- Scope: project
-- Updated: 2026-08-05T07:09:25.380Z
-- Tags: agents, cli, onboarding, phase-13
-
-Phase 13 is complete. The CLI now exposes agent onboarding through agent-memory instructions, machine-readable instructions JSON, and install-instructions for idempotent managed sections in AGENTS.md or another agent instruction file. The generated section tells agents to use agent-memory --help and agent-memory <command> --help, and to tell users those help commands exist instead of guessing syntax. This bridges global CLI installs until future MCP support can advertise tools, resources, and prompts directly.
-
 ### backup-restore-polish
 
 - ID: 12
@@ -46,16 +66,6 @@ Phase 13 is complete. The CLI now exposes agent onboarding through agent-memory 
 - Tags: phase-12, restore, snapshot
 
 Phase 12 is complete. import-json supports --dry-run, snapshot validation reports all detected item-level problems before mutation, export-json supports --verify by restoring the written snapshot into a temporary SQLite database, and import validation warns when unkeyed memories are present because repeated real imports create new rows.
-
-### cli-service-separation
-
-- ID: 3
-- Importance: 5
-- Scope: project
-- Updated: 2026-08-04T23:04:18.293Z
-- Tags: cli, mcp, service
-
-The CLI remains a thin adapter over reusable service/database logic so a future MCP server can call MemoryService directly without shelling out or duplicating SQL.
 
 ### search-retrieval
 
@@ -98,10 +108,10 @@ Do not commit the live .agent-memory SQLite database files. Git ignores memory.d
 - ID: 2
 - Importance: 5
 - Scope: project
-- Updated: 2026-12-26T21:33:00.323Z
+- Updated: 2026-12-29T00:55:30.719Z
 - Tags: architecture, relate, sqlite
 
-Keep SQLite as the canonical store for agent-memory. Version 0.4.0 implements SQLite relationships. The 0.5.0 roadmap plans an optional MCP adapter. For 0.6.0 evaluate Relate only as a rebuildable optional graph with SQLite as the source of truth.
+Keep SQLite as the canonical store. Version 0.4.0 added relationships and 0.5.0 exposes the same database over optional MCP with no schema change. For 0.6.0 evaluate Relate only as a rebuildable optional graph with SQLite as the source of truth.
 
 ### mirror-latest-only
 
@@ -172,6 +182,16 @@ At d0eb781, get by compound key found all 18 records. FTS5 search using each lit
 Phase 9 is complete. The service layer enforces best-effort secret guardrails for put, mirror-file, and import-json before database mutation. The CLI exposes an explicit allow-sensitive override for intentional local-only storage. Detection covers obvious private key blocks, credentialed URLs, bearer token headers, secret-like assignments, AWS access key IDs, and GitHub token shapes, but remains best-effort and does not replace review.
 
 ## Workflow
+
+### app-upgrade-guide
+
+- ID: 24
+- Importance: 5
+- Scope: project
+- Updated: 2026-12-29T22:22:12.299Z
+- Tags: cli, sqlite, upgrade
+
+For an app upgrade from a GitHub URL use docs/UPGRADING.md at the selected commit. Detect each app's executable, project, schema and database. Back up SQLite with WAL data, preserve tracked exports, upgrade the correct environment, migrate existing schemas v1 or v2 with init, then verify existing records and refresh managed instructions. Keep CLI-only apps on CLI unless MCP is requested. Rehearsed direct upgrades from 0.2.0, 0.3.0 and 0.4.0 to 0.5.0 on sample data.
 
 ### github-first-checkin-cleanup
 

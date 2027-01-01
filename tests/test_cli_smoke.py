@@ -44,10 +44,31 @@ class CliSmokeTests(unittest.TestCase):
         self.assertIn("agent-memory", result.stdout)
         self.assertIn("status", result.stdout)
 
-    def test_version_is_0_4_0(self) -> None:
+    def test_version_is_0_5_0(self) -> None:
         result = self.run_agent_memory("--version")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("0.4.0", result.stdout)
+        self.assertIn("0.5.0", result.stdout)
+
+    def test_base_cli_and_missing_mcp_extra_without_site_packages(self) -> None:
+        def run(*args):
+            return subprocess.run(
+                [sys.executable, "-S", "-m", "agent_memory", *args],
+                env=dict(os.environ, PYTHONPATH=str(SRC_ROOT)), cwd=REPO_ROOT,
+                capture_output=True, text=True, timeout=15,
+            )
+
+        db = self.db_path()
+        result = run("put", "--db", str(db), "--project", "demo", "--content", "offline", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["operation"], "inserted")
+        self.assertIn("--allow-writes", run("mcp", "--help").stdout)
+        missing = run("mcp", "--project", "demo")
+        self.assertEqual(missing.returncode, 2)
+        self.assertEqual(missing.stdout, "")
+        self.assertIn(".[mcp]", missing.stderr)
+        self.assertNotIn("Traceback", missing.stderr)
+        for flags in ([], ["--project", "demo", "--read-only", "--allow-writes"], ["--project", "demo", "--allow"]):
+            self.assertEqual(run("mcp", *flags).returncode, 2)
 
     def test_mirror_search_and_snapshot_conflict_flags(self) -> None:
         db = self.db_path()

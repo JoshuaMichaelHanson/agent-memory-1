@@ -1156,63 +1156,9 @@ Preserve the original exception as the cause where useful.
 
 ---
 
-# 19. MCP-Ready Architecture
+# 19. MCP architecture
 
-Do not implement a full MCP server in the initial release unless it can be added without compromising the CLI.
-
-Prepare for these future MCP tools:
-
-```text
-memory_status
-memory_put
-memory_get
-memory_search
-memory_recent
-memory_delete
-memory_mirror_file
-memory_export_markdown
-```
-
-The future MCP adapter should look conceptually like:
-
-```python
-from agent_memory.service import MemoryService
-from agent_memory.models import MemoryInput
-
-service = MemoryService(...)
-
-def memory_put(arguments: dict) -> dict:
-    memory_input = MemoryInput.from_dict(arguments)
-    result = service.put(memory_input)
-    return result.to_dict()
-```
-
-The future server must not:
-
-- shell out to the CLI
-- parse human-readable CLI output
-- duplicate SQL
-- duplicate validation rules
-- maintain a second data model
-
-## Optional placeholder
-
-It is acceptable to add:
-
-```text
-src/agent_memory/mcp_server.py
-```
-
-with documentation and a clear `NotImplementedError`, but do not make the normal CLI import an optional MCP package.
-
-A future packaging section may use:
-
-```toml
-[project.optional-dependencies]
-mcp = ["mcp>=1,<2"]
-```
-
-Do not require this optional dependency for CLI users.
+The optional MCP adapter and CLI share `MemoryService`, `MemoryInput`, diagnostics, path resolution, validation and service errors. The adapter must not shell out to the CLI, parse human output, duplicate SQL or maintain a second memory model. Install the official Python SDK through the `mcp` extra. Keep ordinary CLI commands usable without third-party packages. See section 28 for the shipped tool contract.
 
 ---
 
@@ -1575,7 +1521,7 @@ The README should include:
 9. FTS5 fallback behavior
 10. Markdown mirroring versus semantic memory
 11. security cautions
-12. MCP migration design
+12. Optional MCP setup
 13. development and testing commands
 
 Include examples for both PowerShell and POSIX shells where syntax differs.
@@ -1629,40 +1575,13 @@ The design should allow these later without making the initial CLI heavy.
 
 ---
 
-# 28. Future MCP Phase
+# 28. Version 0.5.0 optional MCP server
 
-After the CLI is stable, create an optional MCP adapter.
-
-The MCP phase should:
-
-1. add the official Python MCP package as an optional dependency
-2. instantiate the existing `MemoryService`
-3. expose service methods as MCP tools
-4. use the same path-resolution rules
-5. return structured JSON-safe data
-6. reuse all validation and exceptions
-7. add adapter tests without duplicating service tests
-
-A future MCP tool definition might conceptually accept:
-
-```json
-{
-  "project": "protini",
-  "scope": "project",
-  "kind": "decision",
-  "memory_key": "querydsl-projection-style",
-  "content": "Prefer constructor projections for DTO query results.",
-  "tags": [
-    "querydsl",
-    "jpa",
-    "dto"
-  ],
-  "importance": 4,
-  "source_agent": "codex"
-}
-```
-
-The MCP adapter should remain small because the CLI and MCP layers are two doors into the same memory engine.
+- `agent-memory mcp` and `agent-memory-mcp` serve local stdio. Require a fixed `--project`. Resolve `--db`, `AGENT_MEMORY_DB` and the project-local default in normal order. Use `--root` as the optional working directory for resolution.
+- Default to read-only. Expose `memory_search`, `memory_get`, `memory_recent`, `memory_related` and `memory_doctor`. Reads never touch access metadata. Scope diagnostics to this project and skip write probes and temporary snapshot restoration.
+- Only `--allow-writes` enables `memory_put` and `memory_supersede`. Supersession links existing memories from new to old. Never let tools choose a project, database or sensitive-content override.
+- Return structured JSON and equivalent text. For failures set `isError` and return a stable error code and message. Keep stdout reserved for MCP.
+- Test tool discovery, parity with CLI reads, project isolation including IDs, write restrictions, sensitive inputs and dependency-free operation. See `docs/MCP.md` for examples.
 
 ---
 
@@ -1696,6 +1615,6 @@ Also provide a concise final implementation report containing:
 - commands tested
 - test results
 - known limitations
-- exact next step for adding MCP
+- local MCP setup and verification
 
 Do not stop after creating scaffolding. Implement the working CLI, run the tests, and fix failures before reporting completion.

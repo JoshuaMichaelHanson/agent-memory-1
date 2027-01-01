@@ -1,5 +1,7 @@
 # Production Usage Guide
 
+For an existing deployment, follow [Upgrading an existing app](UPGRADING.md) before replacing the CLI or initializing storage. The local installation examples below are for testing.
+
 This guide describes how to use `agent-memory` responsibly in real application repositories. The recommended default is a globally installed CLI with one project-local SQLite database per repository.
 
 ## Operating Model
@@ -325,13 +327,13 @@ A better pre-release test is to build a wheel and install that same artifact els
 The wheel should appear under `dist\` with a name like:
 
 ```text
-agent_memory-0.2.0-py3-none-any.whl
+agent_memory-0.5.0-py3-none-any.whl
 ```
 
 `py3-none-any` means the package is pure Python and should install on Windows, macOS, and Linux. Copy the wheel to the other computer and install it:
 
 ```sh
-pipx install --force ./agent_memory-0.2.0-py3-none-any.whl
+pipx install --force ./agent_memory-0.5.0-py3-none-any.whl
 agent-memory --help
 ```
 
@@ -359,19 +361,19 @@ pipx --version
 Install with the default `python3` if it is 3.11 or newer:
 
 ```sh
-pipx install --force --python python3 ./agent_memory-0.2.0-py3-none-any.whl
+pipx install --force --python python3 ./agent_memory-0.5.0-py3-none-any.whl
 ```
 
 If the Mac has multiple Python versions, be explicit:
 
 ```sh
-pipx install --force --python python3.12 ./agent_memory-0.2.0-py3-none-any.whl
+pipx install --force --python python3.12 ./agent_memory-0.5.0-py3-none-any.whl
 ```
 
 or use the full Homebrew path when needed:
 
 ```sh
-pipx install --force --python /opt/homebrew/bin/python3.12 ./agent_memory-0.2.0-py3-none-any.whl
+pipx install --force --python /opt/homebrew/bin/python3.12 ./agent_memory-0.5.0-py3-none-any.whl
 ```
 
 The important distinction is:

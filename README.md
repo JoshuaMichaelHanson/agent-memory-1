@@ -2,7 +2,15 @@
 
 `agent-memory` is a small Python 3.11+ command-line tool for durable AI-agent memory backed by SQLite.
 
-It lets coding agents and humans store project facts, decisions, commands, constraints, and workflow notes in a local SQLite database with full-text search when available. The first release is a CLI, but the implementation is structured so a future MCP adapter can call the same service layer directly.
+It lets coding agents and humans store project facts, decisions, commands, constraints, and workflow notes in a local SQLite database with full-text search when available. The CLI and [optional local MCP server](docs/MCP.md) share the same memory service.
+
+## Upgrading an existing app
+
+**Agents, start with [the upgrade guide](docs/UPGRADING.md).** It covers discovering the installed version, backing up the app's own data, upgrading directly from 0.2.0 through 0.4.0, and verifying the result. The default upgrade keeps CLI users on the CLI. MCP is optional.
+
+From the app repository, give your agent this prompt with a GitHub repository, branch, tag or commit URL.
+
+> Upgrade this app to the version of agent-memory at <GitHub URL>. Read its docs/UPGRADING.md, inspect our current setup, back up and migrate our memory if needed, install the update and start using it. Verify an existing memory and report what changed.
 
 ## Why SQLite
 
@@ -12,13 +20,14 @@ SQLite is canonical. Markdown files are only bootstrap context, compatibility sn
 
 ## Current Status
 
-Version 0.4.0 supports these commands.
+Version 0.5.0 supports these commands.
 
 - `init`
 - `status`
 - `doctor`
 - `instructions`
 - `install-instructions`
+- `mcp` (optional)
 - `put`
 - `get`
 - `search`
@@ -81,11 +90,7 @@ For private repositories or SSH access:
 pipx install git+ssh://git@github.com/JoshuaMichaelHanson/agent-memory-1.git@main
 ```
 
-Refresh after repository changes:
-
-```powershell
-pipx install --force git+https://github.com/JoshuaMichaelHanson/agent-memory-1.git@main
-```
+For an existing install, [check the database and pin the target revision before replacing the package](docs/UPGRADING.md).
 
 From a local checkout:
 
@@ -101,7 +106,7 @@ pipx install agent-memory
 
 ## Quick Start
 
-Use `agent-memory` after a pipx install. The command runs inside its own environment. Use `python -m agent_memory` only with an interpreter that has the package installed, such as this checkout's activated development environment. Check `agent-memory --version` before using 0.4.0 options.
+Use `agent-memory` after a pipx install. The command runs inside its own environment. Use `python -m agent_memory` only with an interpreter that has the package installed, such as this checkout's activated development environment. Check `agent-memory --version` before using 0.5.0 options.
 
 Upgrade all clients sharing the database before running `agent-memory init` in the project root. Version 0.4.0 backs up schema v1 or v2 beside the database before installing schema v3. Commands that initialize storage, including `put`, `link`, `mirror-file` and a real import, also perform this upgrade. Keep the backup until you verify the new database and exports. See [snapshot compatibility](docs/MEMORY_SYNC.md#snapshot-rules).
 
@@ -401,26 +406,18 @@ Copyable skill templates are available for agents that support reusable skills:
 
 See `docs/AGENT_MEMORY_SKILL_TEMPLATES.md` for install paths, expected workflows, safety rules, and test prompts.
 
-## MCP Migration Design
+## Optional MCP server
 
-A future MCP adapter should instantiate `MemoryService` and call service methods directly. It should not shell out to the CLI, parse human output, duplicate SQL, duplicate validation, or maintain a second data model.
+Version 0.5.0 adds a local stdio server for one project. The base CLI still has no runtime dependencies. From an activated checkout environment, install the extra and check the launcher.
 
-Conceptually:
-
-```python
-from agent_memory.models import MemoryInput
-from agent_memory.service import MemoryService
-
-service = MemoryService(database_path)
-result = service.put(MemoryInput(project="demo", content="Durable fact."))
+```powershell
+python -m pip install -e ".[mcp]"
+agent-memory mcp --help
 ```
 
-A future optional dependency can be added as:
+Configure your client to launch `agent-memory mcp --project demo --root /absolute/path/to/demo` or use the equivalent `agent-memory-mcp` executable. Read-only sessions expose search, get, recent, related and diagnostics. Add `--allow-writes` at startup to enable put and supersede.
 
-```toml
-[project.optional-dependencies]
-mcp = ["mcp>=1,<2"]
-```
+See [MCP setup and tool examples](docs/MCP.md) for Codex and Claude Code configuration, project boundaries and diagnostics.
 
 ## Sharing Memory Through Git
 
